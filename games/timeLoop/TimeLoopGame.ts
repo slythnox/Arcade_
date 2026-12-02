@@ -2,9 +2,8 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import { Vector2 } from "../../core/math/vector";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
 
 interface Pin {
   id: string;
@@ -68,17 +67,12 @@ export class TimeLoopGame implements GameInstance {
   private wireColors = ["#EF4444", "#38BDF8", "#22C55E", "#FBBF24", "#A855F7", "#F8FAFC"];
   private activeWireColorIdx = 0;
 
-  private boundPointerDown?: (e: MouseEvent | PointerEvent) => void;
-  private boundPointerMove?: (e: MouseEvent | PointerEvent) => void;
-  private boundPointerUp?: (e: MouseEvent | PointerEvent) => void;
-
   private levels: LevelLesson[] = [];
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
     this.initLevelDatabase();
     this.reset();
-    this.attachPointerControls();
   }
 
   private initLevelDatabase(): void {
@@ -875,111 +869,77 @@ export class TimeLoopGame implements GameInstance {
     ];
   }
 
-  private attachPointerControls(): void {
-    const getCanvasPos = (e: MouseEvent | PointerEvent) => {
-      const target = e.target as HTMLElement;
-      if (target && target.tagName === "CANVAS") {
-        const rect = target.getBoundingClientRect();
-        const scaleX = 600 / rect.width;
-        const scaleY = 700 / rect.height;
-        return new Vector2((e.clientX - rect.left) * scaleX, (e.clientY - rect.top) * scaleY);
-      }
-      return null;
-    };
-
-    this.boundPointerMove = (e: MouseEvent | PointerEvent) => {
-      const pos = getCanvasPos(e);
-      if (pos) this.mousePos = pos;
-    };
-
-    this.boundPointerDown = (e: MouseEvent | PointerEvent) => {
-      const pos = getCanvasPos(e);
-      if (!pos) return;
-
-      if (this.isLevelComplete) {
-        if (pos.y > 600) this.nextLevel();
-        return;
-      }
-
-      // Check Click on "TEST CIRCUIT / POWER" Switch Button
-      if (pos.x >= 220 && pos.x <= 380 && pos.y >= 620 && pos.y <= 665) {
-        this.togglePowerTest();
-        return;
-      }
-
-      // Check Click on "CLEAR WIRES" Button
-      if (pos.x >= 440 && pos.x <= 560 && pos.y >= 620 && pos.y <= 665) {
-        this.wires = [];
-        this.isPoweredOn = false;
-        this.isBlownUp = false;
-        this.ctx.audio?.playHit?.();
-        return;
-      }
-
-      // Check Pin click to start wire
-      const curLvl = this.levels[this.currentLevelIdx];
-      for (const comp of curLvl.components) {
-        for (const pin of comp.pins) {
-          if (pos.distance(new Vector2(pin.x, pin.y)) <= 18) {
-            this.activeDragStartPin = pin;
-            this.ctx.audio?.playMove?.();
-            return;
-          }
-        }
-      }
-    };
-
-    this.boundPointerUp = (e: MouseEvent | PointerEvent) => {
-      const pos = getCanvasPos(e);
-      if (!pos || !this.activeDragStartPin) {
-        this.activeDragStartPin = null;
-        return;
-      }
-
-      // Check if dropped onto a valid different pin
-      const curLvl = this.levels[this.currentLevelIdx];
-      for (const comp of curLvl.components) {
-        for (const pin of comp.pins) {
-          if (pin.id !== this.activeDragStartPin.id && pos.distance(new Vector2(pin.x, pin.y)) <= 22) {
-            // Add wire connection
-            const color = this.wireColors[this.activeWireColorIdx % this.wireColors.length];
-            this.activeWireColorIdx++;
-
-            // Avoid duplicate wire
-            const exists = this.wires.some(
-              (w) =>
-                (w.fromPin === this.activeDragStartPin!.id && w.toPin === pin.id) ||
-                (w.fromPin === pin.id && w.toPin === this.activeDragStartPin!.id)
-            );
-
-            if (!exists) {
-              this.wires.push({
-                fromPin: this.activeDragStartPin.id,
-                toPin: pin.id,
-                color,
-              });
-              this.ctx.audio?.playCoin?.();
-              globalParticles.emitBurst(pin.x, pin.y, 8, [color, "#FFFFFF"], 30, 80);
-            }
-            break;
-          }
-        }
-      }
-
-      this.activeDragStartPin = null;
-    };
-
-    if (typeof window !== "undefined") {
-      window.addEventListener("pointerdown", this.boundPointerDown);
-      window.addEventListener("pointermove", this.boundPointerMove);
-      window.addEventListener("pointerup", this.boundPointerUp);
+  private handlePointerStart(x: number, y: number): void {
+    if (this.isLevelComplete) {
+      this.nextLevel();
+      return;
     }
+
+    // Match drawn "[TEST CIRCUIT]" box (210..390, 620..670)
+    if (x >= 210 && x <= 390 && y >= 620 && y <= 670) {
+      this.togglePowerTest();
+      return;
+    }
+
+    // Match drawn "[CLEAR WIRES]" box (430..570, 624..666)
+    if (x >= 430 && x <= 570 && y >= 624 && y <= 666) {
+      this.wires = [];
+      this.isPoweredOn = false;
+      this.isBlownUp = false;
+      this.ctx.audio?.playHit?.();
+      return;
+    }
+
+    const curLvl = this.levels[this.currentLevelIdx];
+    for (const comp of curLvl.components) {
+      for (const pin of comp.pins) {
+        if (Math.hypot(x - pin.x, y - pin.y) <= 18) {
+          this.activeDragStartPin = pin;
+          this.ctx.audio?.playMove?.();
+          return;
+        }
+      }
+    }
+  }
+
+  private handlePointerRelease(x: number, y: number): void {
+    if (!this.activeDragStartPin) return;
+
+    const curLvl = this.levels[this.currentLevelIdx];
+    for (const comp of curLvl.components) {
+      for (const pin of comp.pins) {
+        if (pin.id !== this.activeDragStartPin.id && Math.hypot(x - pin.x, y - pin.y) <= 22) {
+          const color = this.wireColors[this.activeWireColorIdx % this.wireColors.length];
+          this.activeWireColorIdx++;
+
+          const exists = this.wires.some(
+            (w) =>
+              (w.fromPin === this.activeDragStartPin!.id && w.toPin === pin.id) ||
+              (w.fromPin === pin.id && w.toPin === this.activeDragStartPin!.id)
+          );
+
+          if (!exists) {
+            this.wires.push({
+              fromPin: this.activeDragStartPin.id,
+              toPin: pin.id,
+              color,
+            });
+            this.ctx.audio?.playCoin?.();
+            this.ctx.particles.emitBurst(pin.x, pin.y, 8, [color, "#FFFFFF"], 30, 80);
+          }
+          break;
+        }
+      }
+    }
+
+    this.activeDragStartPin = null;
   }
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
     this.score = 0;
     this.currentLevelIdx = 0;
+    this.ctx.particles.clear();
     this.startLevel(this.currentLevelIdx);
   }
 
@@ -993,15 +953,14 @@ export class TimeLoopGame implements GameInstance {
     this.activeDragStartPin = null;
     this.animTime = 0;
 
-    // Reset components state
     for (const comp of this.levels[this.currentLevelIdx].components) {
       comp.state = { active: true, powered: false, broken: false };
     }
 
-    globalParticles.emitText(`LEVEL ${this.currentLevelIdx + 1}: ${this.levels[this.currentLevelIdx].title}`, 300, 320, "#38BDF8", 18);
+    this.ctx.particles.emitText(`LEVEL ${this.currentLevelIdx + 1}: ${this.levels[this.currentLevelIdx].title}`, 300, 320, "#38BDF8", 16);
   }
 
-  // Test Circuit Simulation Engine
+  // Honest Nodal Wire vs Load Evaluation
   public togglePowerTest(): void {
     this.isPoweredOn = !this.isPoweredOn;
     if (!this.isPoweredOn) {
@@ -1011,76 +970,72 @@ export class TimeLoopGame implements GameInstance {
 
     const curLvl = this.levels[this.currentLevelIdx];
 
-    // 1. Check Short Circuits (Direct Battery + to - without load)
-    const hasDirectShort = this.hasConnection("bat_pos", "bat_neg");
-    if (hasDirectShort) {
-      this.triggerExplosion("DIRECT SHORT CIRCUIT! Battery Overheated & Exploded!");
+    // 1. Direct ZERO-RESISTANCE Short Circuit Check (wires + closed switches only, never jumping through resistors/loads)
+    if (this.hasConnection("bat_pos", "bat_neg", false)) {
+      this.triggerExplosion("DIRECT SHORT CIRCUIT! Battery terminals shorted with zero load!");
       return;
     }
 
-    // 2. Check Level 1 LED without resistor overvoltage
-    if (this.currentLevelIdx === 0 && this.hasConnection("bat_pos", "led_anode")) {
-      this.triggerExplosion("OVERVOLTAGE! LED received 9V directly with NO resistor and burst into flames!");
+    // 2. Lesson 1 Un-Resisted LED Overvoltage Check (wires only from bat_pos -> led_anode bypassing resistor)
+    if (this.currentLevelIdx === 0 && this.hasConnection("bat_pos", "led_anode", false)) {
+      this.triggerExplosion("OVERVOLTAGE! LED received 9V directly bypassing the 330 Ohm resistor!");
       return;
     }
 
-    // 3. Verify All Expected Connections Exist in Graph
+    // 3. Verify All Expected Connections Exist via valid wiring + series passive paths
     let allConnected = true;
     for (const req of curLvl.expectedConnections) {
-      if (!this.hasConnection(req.from, req.to)) {
+      if (!this.hasConnection(req.from, req.to, true)) {
         allConnected = false;
         break;
       }
     }
 
     if (allConnected) {
-      // Circuit Success!
       this.isLevelComplete = true;
+      for (const comp of curLvl.components) {
+        comp.state.powered = true;
+      }
       this.score += 2000;
       this.ctx.audio?.playVictory?.();
-      this.ctx.session.setStatus("ready");
-      globalParticles.emitBurst(300, 320, 60, ["#22C55E", "#38BDF8", "#FBBF24", "#FFFFFF"], 100, 320);
+      this.ctx.particles.emitBurst(300, 320, 50, ["#22C55E", "#38BDF8", "#FBBF24", "#FFFFFF"], 100, 320);
+      if (this.currentLevelIdx === this.levels.length - 1) {
+        this.ctx.session.endSession("won");
+      }
     } else {
       this.ctx.audio?.playHit?.();
-      this.triggerExplosion("INCOMPLETE OR INCORRECT CIRCUIT! Check the wiring pins and instructions.");
+      this.triggerExplosion("INCOMPLETE CIRCUIT! Check component terminals and polarity.");
     }
   }
 
   // Graph Path Connectivity Check
-  private hasConnection(pinA: string, pinB: string): boolean {
+  // When includePassives is false, traces wires + closed switches ONLY (zero-ohm paths) to detect real shorts/overvoltage.
+  // When includePassives is true, allows tracing through resistors/loads as well to verify circuit completion.
+  private hasConnection(pinA: string, pinB: string, includePassives: boolean = true): boolean {
     const adj = new Map<string, string[]>();
+    const addEdge = (u: string, v: string) => {
+      if (!adj.has(u)) adj.set(u, []);
+      if (!adj.has(v)) adj.set(v, []);
+      adj.get(u)!.push(v);
+      adj.get(v)!.push(u);
+    };
+
     for (const w of this.wires) {
-      if (!adj.has(w.fromPin)) adj.set(w.fromPin, []);
-      if (!adj.has(w.toPin)) adj.set(w.toPin, []);
-      adj.get(w.fromPin)!.push(w.toPin);
-      adj.get(w.toPin)!.push(w.fromPin);
+      addEdge(w.fromPin, w.toPin);
     }
 
-    // Internal Pass-through for simple 2-terminal resistors & diodes when active
     const curLvl = this.levels[this.currentLevelIdx];
     for (const c of curLvl.components) {
-      if (c.iconType === "resistor" && c.pins.length === 2) {
-        const p1 = c.pins[0].id;
-        const p2 = c.pins[1].id;
-        if (!adj.has(p1)) adj.set(p1, []);
-        if (!adj.has(p2)) adj.set(p2, []);
-        adj.get(p1)!.push(p2);
-        adj.get(p2)!.push(p1);
-      }
       if (c.iconType === "switch" && c.pins.length === 2 && c.state.active) {
-        const p1 = c.pins[0].id;
-        const p2 = c.pins[1].id;
-        if (!adj.has(p1)) adj.set(p1, []);
-        if (!adj.has(p2)) adj.set(p2, []);
-        adj.get(p1)!.push(p2);
-        adj.get(p2)!.push(p1);
+        addEdge(c.pins[0].id, c.pins[1].id);
+      }
+      if (includePassives && (c.iconType === "resistor" || c.iconType === "pot") && c.pins.length >= 2) {
+        addEdge(c.pins[0].id, c.pins[1].id);
       }
     }
 
-    // BFS Search
-    const visited = new Set<string>();
+    const visited = new Set<string>([pinA]);
     const queue = [pinA];
-    visited.add(pinA);
 
     while (queue.length > 0) {
       const cur = queue.shift()!;
@@ -1101,7 +1056,7 @@ export class TimeLoopGame implements GameInstance {
     this.isBlownUp = true;
     this.explosionMsg = msg;
     this.ctx.audio?.playExplosion?.();
-    globalParticles.emitBurst(300, 260, 45, ["#EF4444", "#F59E0B", "#78716C", "#FFFFFF"], 90, 280);
+    this.ctx.particles.emitBurst(300, 260, 40, ["#EF4444", "#F59E0B", "#78716C", "#FFFFFF"], 90, 280);
   }
 
   public nextLevel(): void {
@@ -1109,13 +1064,25 @@ export class TimeLoopGame implements GameInstance {
   }
 
   public update(dt: number): void {
+    this.ctx.particles.update(dt);
     if (this.isPaused) return;
-    globalParticles.update(dt);
     this.animTime += dt;
+
+    const pointer = this.ctx.input.getPointer();
+    if (pointer.isInside) {
+      this.mousePos.set(pointer.x, pointer.y);
+      if (pointer.justPressed) {
+        this.handlePointerStart(pointer.x, pointer.y);
+      } else if (pointer.justReleased) {
+        this.handlePointerRelease(pointer.x, pointer.y);
+      }
+    } else if (!pointer.isDown && this.activeDragStartPin) {
+      this.activeDragStartPin = null;
+    }
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (!isPressed) return;
+    if (!isPressed || this.isPaused) return;
 
     if (action === "ACTION_PRIMARY" || action === "CONFIRM") {
       if (this.isLevelComplete) {
@@ -1123,23 +1090,44 @@ export class TimeLoopGame implements GameInstance {
       } else {
         this.togglePowerTest();
       }
+    } else if (action === "ACTION_SECONDARY") {
+      this.wires = [];
+      this.isPoweredOn = false;
+      this.isBlownUp = false;
+      this.activeDragStartPin = null;
     } else if (action === "RESTART") {
       this.startLevel(this.currentLevelIdx);
     }
   }
 
-  public pause(): void { this.isPaused = true; }
-  public resume(): void { this.isPaused = false; }
-  public destroy(): void {
-    if (typeof window !== "undefined") {
-      if (this.boundPointerDown) window.removeEventListener("pointerdown", this.boundPointerDown);
-      if (this.boundPointerMove) window.removeEventListener("pointermove", this.boundPointerMove);
-      if (this.boundPointerUp) window.removeEventListener("pointerup", this.boundPointerUp);
-    }
+  public pause(): void {
+    this.isPaused = true;
   }
 
-  public getScore(): number { return this.score; }
-  public getLevel(): number { return this.currentLevelIdx + 1; }
+  public resume(): void {
+    this.isPaused = false;
+  }
+
+  public destroy(): void {
+    this.wires = [];
+    this.activeDragStartPin = null;
+    this.ctx?.particles?.clear();
+  }
+
+  public getScore(): number {
+    return this.score;
+  }
+
+  public getLevel(): number {
+    return this.currentLevelIdx + 1;
+  }
+
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "WIRES", value: this.wires.length, accent: "cyan" },
+      { label: "STATUS", value: this.isBlownUp ? "FAULT" : this.isPoweredOn ? "ON" : "IDLE", accent: this.isBlownUp ? "pink" : "green" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -1285,36 +1273,37 @@ export class TimeLoopGame implements GameInstance {
     }
 
     // 5. Particle FX
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
-    // 6. Top Header: Lesson Title & Wiring Goal
-    pr.drawRect(14, 10, w - 28, 90, "rgba(15, 23, 42, 0.96)", true);
-    pr.drawRect(14, 10, w - 28, 90, "#38BDF8", false);
+    // 6. Top Header: Lesson Title & Wiring Goal (wrapped to 600px)
+    pr.drawRect(14, 10, w - 28, 96, "rgba(15, 23, 42, 0.96)", true);
+    pr.drawRect(14, 10, w - 28, 96, "#38BDF8", false);
 
     pr.drawText(curLvl.title, 26, 30, {
-      size: 12.5,
+      size: 12,
       color: "#38BDF8",
-      font: "bold system-ui, sans-serif",
+      font: "bold monospace",
     });
 
     pr.drawText(`LEVEL ${this.currentLevelIdx + 1} / ${this.levels.length}`, w - 26, 30, {
-      size: 13,
+      size: 12,
       color: "#FBBF24",
       align: "right",
       font: "bold monospace",
     });
 
-    pr.drawText(curLvl.instructions, 26, 52, {
-      size: 9.5,
-      color: "#F8FAFC",
-      font: "monospace",
-    });
+    const wrapLine = (text: string, maxChars: number): [string, string] => {
+      if (text.length <= maxChars) return [text, ""];
+      const cut = text.lastIndexOf(" ", maxChars);
+      const splitAt = cut > 20 ? cut : maxChars;
+      return [text.slice(0, splitAt), text.slice(splitAt).trim()];
+    };
+    const [inst1, inst2] = wrapLine(curLvl.instructions, 78);
+    pr.drawText(inst1, 26, 52, { size: 9, color: "#F8FAFC", font: "monospace" });
+    if (inst2) pr.drawText(inst2, 26, 65, { size: 9, color: "#CBD5E1", font: "monospace" });
 
-    pr.drawText(`💡 ${curLvl.explanation}`, 26, 78, {
-      size: 9,
-      color: "#94A3B8",
-      font: "system-ui, sans-serif",
-    });
+    const [exp1] = wrapLine(curLvl.explanation, 82);
+    pr.drawText(exp1, 26, 88, { size: 8.5, color: "#94A3B8", font: "monospace" });
 
     // 7. Bottom Control Panel: [TEST CIRCUIT] & [CLEAR WIRES]
     pr.drawRect(14, 610, w - 28, 70, "rgba(15, 23, 42, 0.96)", true);
@@ -1352,17 +1341,17 @@ export class TimeLoopGame implements GameInstance {
     if (this.isBlownUp) {
       pr.drawRect(20, 480, w - 40, 80, "rgba(127, 29, 29, 0.95)", true);
       pr.drawRect(20, 480, w - 40, 80, "#EF4444", false);
-      pr.drawText("💥 CIRCUIT EXPLODED! SHORT / OVERVOLTAGE!", w / 2, 510, {
+      pr.drawText("CIRCUIT FAULT — SHORT OR OVERVOLTAGE!", w / 2, 510, {
         size: 14,
         color: "#FDE047",
         align: "center",
-        font: "bold system-ui, sans-serif",
+        font: "bold monospace",
       });
-      pr.drawText(this.explosionMsg, w / 2, 538, {
-        size: 10,
+      pr.drawText(this.explosionMsg.slice(0, 74), w / 2, 538, {
+        size: 9.5,
         color: "#FFFFFF",
         align: "center",
-        font: "system-ui, sans-serif",
+        font: "monospace",
       });
     }
 

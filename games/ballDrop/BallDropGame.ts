@@ -2,111 +2,62 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { GameAction, HudMetric } from "../../core/types/game";
+import type { GridCoord } from "../../core/types/geometry";
 
-interface FloorLayer {
-  id: number;
-  y: number;
-  gapX: number;
-  gapWidth: number;
-  hasGem: boolean;
-  themeColor: string;
+type GearKind = "empty" | "motor" | "output" | "8T" | "16T" | "24T";
+
+interface GearSlot {
+  kind: GearKind;
+  locked: boolean;
+  rpm: number; // + CW, - CCW, 0 stopped
+  angle: number;
+  targetRpm?: number;
+  jammed: boolean;
 }
 
-interface Particle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  life: number;
-  maxLife: number;
-  color: string;
-}
-
-interface BiomeTheme {
+interface Blueprint {
   name: string;
-  minDepth: number;
-  bgColor: string;
-  bgGradTop: string;
-  bgGradBot: string;
-  platformColor: string;
-  accentColor: string;
-  glowColor: string;
+  motor: { row: number; col: number; rpm: number };
+  outputs: { row: number; col: number; targetRpm: number }[];
+  parParts: number;
 }
 
-const BIOMES: BiomeTheme[] = [
-  {
-    name: "CYBER NEON SHAFT",
-    minDepth: 0,
-    bgColor: "#040714",
-    bgGradTop: "#081028",
-    bgGradBot: "#040714",
-    platformColor: "#1E293B",
-    accentColor: "#00F0FF",
-    glowColor: "rgba(0, 240, 255, 0.4)",
-  },
-  {
-    name: "MOLTEN CORE DESCENT",
-    minDepth: 500,
-    bgColor: "#140404",
-    bgGradTop: "#280A0A",
-    bgGradBot: "#140404",
-    platformColor: "#2D1212",
-    accentColor: "#F97316",
-    glowColor: "rgba(249, 115, 22, 0.4)",
-  },
-  {
-    name: "BIOLUMINESCENT ABYSS",
-    minDepth: 1000,
-    bgColor: "#04140C",
-    bgGradTop: "#062416",
-    bgGradBot: "#04140C",
-    platformColor: "#0F291E",
-    accentColor: "#10B981",
-    glowColor: "rgba(16, 185, 129, 0.4)",
-  },
-  {
-    name: "COSMIC VOID DROP",
-    minDepth: 1500,
-    bgColor: "#0C0414",
-    bgGradTop: "#1E0A30",
-    bgGradBot: "#0C0414",
-    platformColor: "#241236",
-    accentColor: "#C084FC",
-    glowColor: "rgba(192, 132, 252, 0.4)",
-  },
+const BLUEPRINTS: Blueprint[] = [
+  { name: "1:1 COUPLER", motor: { row: 2, col: 0, rpm: 60 }, outputs: [{ row: 2, col: 2, targetRpm: 60 }], parParts: 1 },
+  { name: "REVERSAL BRIDGE", motor: { row: 2, col: 0, rpm: 60 }, outputs: [{ row: 2, col: 3, targetRpm: -60 }], parParts: 2 },
+  { name: "2:1 TORQUE STEP-DOWN", motor: { row: 2, col: 0, rpm: 60 }, outputs: [{ row: 2, col: 2, targetRpm: 60 }], parParts: 1 },
+  { name: "OVERDRIVE 120 RPM", motor: { row: 1, col: 0, rpm: 60 }, outputs: [{ row: 1, col: 2, targetRpm: 120 }], parParts: 1 },
+  { name: "L-BRACKET ESCAPEMENT", motor: { row: 0, col: 0, rpm: 60 }, outputs: [{ row: 2, col: 2, targetRpm: 60 }], parParts: 3 },
+  { name: "SPLIT DIFFERENTIAL", motor: { row: 2, col: 1, rpm: 60 }, outputs: [{ row: 0, col: 1, targetRpm: 60 }, { row: 4, col: 1, targetRpm: 60 }], parParts: 2 },
+  { name: "3:1 REDUCTION TRAIN", motor: { row: 2, col: 0, rpm: 60 }, outputs: [{ row: 2, col: 3, targetRpm: -20 }], parParts: 2 },
+  { name: "CHRONOMETER MASTER", motor: { row: 2, col: 0, rpm: 60 }, outputs: [{ row: 0, col: 2, targetRpm: -60 }, { row: 4, col: 2, targetRpm: -60 }], parParts: 5 },
 ];
 
-export class BallDropGame implements GameInstance {
+const GEAR_TEETH: Record<GearKind, number> = {
+  empty: 0,
+  motor: 16,
+  output: 16,
+  "8T": 8,
+  "16T": 16,
+  "24T": 24,
+};
+
+export class GearwrightGame implements GameInstance {
   private ctx!: GameContext;
+  private readonly rows = 5;
+  private readonly cols = 5;
+  private grid: GearSlot[][] = [];
+  private cursor: GridCoord = { col: 1, row: 2 };
 
-  // Ball State
-  private ballX: number = 300;
-  private ballY: number = 220;
-  private ballVx: number = 0;
-  private ballVy: number = 0;
-  private readonly ballRadius: number = 12;
-
-  // Smooth, Balanced Scrolling Speed (Comfortable reaction time)
-  private scrollSpeed: number = 115;
-  private floors: FloorLayer[] = [];
-  private particles: Particle[] = [];
-
-  private score: number = 0;
-  private depth: number = 0;
-  private combo: number = 1;
-  private currentBiomeIdx: number = 0;
-
-  private moveLeft: boolean = false;
-  private moveRight: boolean = false;
-  private gameOver: boolean = false;
-  private isPaused: boolean = false;
-  private animTime: number = 0;
-  private screenShake: number = 0;
-
-  // Ceiling hazard line
-  private readonly ceilingSpikeY: number = 42;
+  private blueprintIdx = 0;
+  private score = 0;
+  private jammed = false;
+  private isWon = false;
+  private campaignWon = false;
+  private stageTimer = 0;
+  private isPaused = false;
+  private animTime = 0;
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
@@ -115,344 +66,284 @@ export class BallDropGame implements GameInstance {
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
-    this.ballX = 300;
-    this.ballY = 220;
-    this.ballVx = 0;
-    this.ballVy = 0;
-    this.scrollSpeed = 115;
+    this.ctx.particles.clear();
+    this.blueprintIdx = 0;
     this.score = 0;
-    this.depth = 0;
-    this.combo = 1;
-    this.currentBiomeIdx = 0;
-
-    this.gameOver = false;
+    this.isWon = false;
+    this.campaignWon = false;
     this.isPaused = false;
+    this.stageTimer = 0;
     this.animTime = 0;
-    this.screenShake = 0;
-    this.floors = [];
-    this.particles = [];
-
-    // Spawn initial comfortable platforms
-    for (let i = 0; i < 7; i++) {
-      this.spawnFloor(280 + i * 110);
-    }
+    this.loadBlueprint(0);
   }
 
-  private getCurrentBiome(): BiomeTheme {
-    const cycleDepth = this.depth % 2000;
-    for (let i = BIOMES.length - 1; i >= 0; i--) {
-      if (cycleDepth >= BIOMES[i].minDepth) {
-        return BIOMES[i];
+  private loadBlueprint(idx: number): void {
+    this.blueprintIdx = idx;
+    const bp = BLUEPRINTS[idx];
+    this.isWon = false;
+    this.jammed = false;
+    this.stageTimer = 0;
+    this.grid = Array.from({ length: this.rows }, () =>
+      Array.from({ length: this.cols }, () => ({
+        kind: "empty" as GearKind,
+        locked: false,
+        rpm: 0,
+        angle: 0,
+        jammed: false,
+      }))
+    );
+
+    this.grid[bp.motor.row][bp.motor.col] = {
+      kind: "motor",
+      locked: true,
+      rpm: bp.motor.rpm,
+      angle: 0,
+      jammed: false,
+    };
+
+    for (const out of bp.outputs) {
+      this.grid[out.row][out.col] = {
+        kind: "output",
+        locked: true,
+        rpm: 0,
+        angle: 0,
+        targetRpm: out.targetRpm,
+        jammed: false,
+      };
+    }
+
+    this.cursor = { col: Math.min(this.cols - 1, bp.motor.col + 1), row: bp.motor.row };
+    this.solveTorqueGraph();
+  }
+
+  private cycleSlot(row: number, col: number): void {
+    if (this.isWon || this.isPaused) return;
+    const cell = this.grid[row]?.[col];
+    if (!cell || cell.locked) return;
+
+    const order: GearKind[] = ["empty", "16T", "8T", "24T"];
+    const nextIdx = (order.indexOf(cell.kind) + 1) % order.length;
+    cell.kind = order[nextIdx];
+    this.ctx.audio?.playRotate?.();
+    this.solveTorqueGraph();
+    this.checkBlueprintSolved();
+  }
+
+  private solveTorqueGraph(): void {
+    this.jammed = false;
+    for (let r = 0; r < this.rows; r++) {
+      for (let c = 0; c < this.cols; c++) {
+        this.grid[r][c].rpm = 0;
+        this.grid[r][c].jammed = false;
       }
     }
-    return BIOMES[0];
+
+    const bp = BLUEPRINTS[this.blueprintIdx];
+    const startR = bp.motor.row;
+    const startC = bp.motor.col;
+    this.grid[startR][startC].rpm = bp.motor.rpm;
+
+    const queue: { r: number; c: number }[] = [{ r: startR, c: startC }];
+    const dirs = [
+      [-1, 0], [1, 0], [0, -1], [0, 1],
+    ];
+
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      const curSlot = this.grid[curr.r][curr.c];
+      const t1 = GEAR_TEETH[curSlot.kind];
+      if (t1 === 0) continue;
+
+      for (const [dr, dc] of dirs) {
+        const nr = curr.r + dr;
+        const nc = curr.c + dc;
+        if (nr < 0 || nr >= this.rows || nc < 0 || nc >= this.cols) continue;
+        const nextSlot = this.grid[nr][nc];
+        const t2 = GEAR_TEETH[nextSlot.kind];
+        if (t2 === 0) continue;
+
+        const expectedRpm = -curSlot.rpm * (t1 / t2);
+        if (nextSlot.rpm === 0) {
+          nextSlot.rpm = expectedRpm;
+          queue.push({ r: nr, c: nc });
+        } else if (Math.abs(nextSlot.rpm - expectedRpm) > 0.5) {
+          // Parity / Torque ratio conflict loop Jam!
+          this.jammed = true;
+          curSlot.jammed = true;
+          nextSlot.jammed = true;
+        }
+      }
+    }
   }
 
-  private spawnFloor(y: number): void {
-    const biome = this.getCurrentBiome();
-    // Generous, fair gap width (115px to 135px) for enjoyable control
-    const gapWidth = 115 + Math.floor(Math.random() * 20);
-    const gapX = 40 + Math.random() * (520 - gapWidth);
-
-    this.floors.push({
-      id: Math.random(),
-      y,
-      gapX,
-      gapWidth,
-      hasGem: Math.random() > 0.4,
-      themeColor: biome.accentColor,
+  private checkBlueprintSolved(): void {
+    if (this.jammed || this.isWon) return;
+    const bp = BLUEPRINTS[this.blueprintIdx];
+    const solved = bp.outputs.every((out) => {
+      const slot = this.grid[out.row][out.col];
+      return Math.abs(slot.rpm - out.targetRpm) < 0.5;
     });
+
+    if (solved) {
+      this.isWon = true;
+      this.stageTimer = 0;
+      let partsUsed = 0;
+      for (const row of this.grid) {
+        for (const s of row) {
+          if (!s.locked && s.kind !== "empty") partsUsed++;
+        }
+      }
+      const bonus = Math.max(400, 1200 - Math.max(0, partsUsed - bp.parParts) * 150);
+      this.score += bonus;
+      this.ctx.audio?.playVictory?.();
+      this.ctx.particles.emitBurst(300, 350, 36, ["#FACC15", "#22C55E", "#38BDF8"], 90, 260);
+
+      if (this.blueprintIdx >= BLUEPRINTS.length - 1) {
+        this.campaignWon = true;
+        this.score += 2000;
+        this.ctx.session.endSession("won");
+      }
+    }
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
-    if (this.gameOver || this.isPaused) return;
-
+    this.ctx.particles.update(dt);
+    if (this.isPaused) return;
     this.animTime += dt;
-    if (this.screenShake > 0) this.screenShake -= dt * 3;
 
-    // Gentle, fair speed progression (115 px/s up to max 175 px/s)
-    this.scrollSpeed = Math.min(175, 115 + Math.floor(this.depth / 100) * 4);
-    const scrollDelta = this.scrollSpeed * dt;
-
-    this.depth += scrollDelta * 0.12;
-    this.score += Math.round(scrollDelta * 0.15);
-
-    // Update Biome
-    const biome = this.getCurrentBiome();
-
-    // Responsive Air-Control Steering
-    const steerForce = 460;
-    if (this.moveLeft) {
-      this.ballVx = -steerForce;
-    } else if (this.moveRight) {
-      this.ballVx = steerForce;
-    } else {
-      this.ballVx *= 0.84; // Smooth inertia damping
+    if (this.isWon && !this.campaignWon) {
+      this.stageTimer += dt;
+      if (this.stageTimer >= 1.4) {
+        this.loadBlueprint(this.blueprintIdx + 1);
+      }
+      return;
     }
 
-    // Gravity & Velocity
-    this.ballVy += 980 * dt;
-    this.ballX += this.ballVx * dt;
-    this.ballY += this.ballVy * dt;
-
-    // Arena Horizontal Bounds
-    this.ballX = Math.max(32, Math.min(568, this.ballX));
-
-    // Scroll Platforms Upward
-    for (const f of this.floors) {
-      f.y -= scrollDelta;
-    }
-
-    // Ball-to-Floor Collisions
-    let onFloor = false;
-    for (const f of this.floors) {
-      const isInsideY =
-        this.ballY + this.ballRadius >= f.y &&
-        this.ballY - this.ballRadius <= f.y + 14 &&
-        this.ballVy >= 0;
-
-      if (isInsideY) {
-        // Check if player is falling cleanly through the gap
-        if (this.ballX >= f.gapX && this.ballX <= f.gapX + f.gapWidth) {
-          // Fall through gap with combo bonus!
-          this.combo++;
-          const comboPts = 50 * this.combo;
-          this.score += comboPts;
-
-          globalParticles.emitBurst(this.ballX, f.y, 4, [biome.accentColor, "#FFFFFF"], 20, 60);
-          if (this.combo > 2) {
-            globalParticles.emitText(`COMBO x${this.combo}! (+${comboPts})`, this.ballX, f.y - 16, biome.accentColor, 12);
+    if (!this.jammed) {
+      for (let r = 0; r < this.rows; r++) {
+        for (let c = 0; c < this.cols; c++) {
+          const s = this.grid[r][c];
+          if (s.rpm !== 0) {
+            s.angle += (s.rpm / 60) * Math.PI * 2 * dt;
           }
-        } else {
-          // Land comfortably on the platform
-          this.ballY = f.y - this.ballRadius;
-          this.ballVy = 0;
-          this.combo = 1;
-          onFloor = true;
-
-          // Rolling Sparks
-          if (Math.abs(this.ballVx) > 40 && Math.random() < 0.3) {
-            this.particles.push({
-              x: this.ballX,
-              y: this.ballY + this.ballRadius,
-              vx: -this.ballVx * 0.3 + (Math.random() - 0.5) * 40,
-              vy: -20 - Math.random() * 30,
-              life: 0.25,
-              maxLife: 0.25,
-              color: biome.accentColor,
-            });
-          }
-          break;
         }
       }
+    }
 
-      // Collectible Glowing Diamond in gap
-      if (
-        f.hasGem &&
-        Math.abs(f.y - this.ballY) < 24 &&
-        Math.abs(f.gapX + f.gapWidth / 2 - this.ballX) < 32
-      ) {
-        f.hasGem = false;
-        this.score += 300;
-        this.ctx.audio?.playCoin?.();
-        globalParticles.emitBurst(this.ballX, this.ballY, 16, ["#FEF08A", "#F59E0B", "#FFFFFF"], 50, 160);
-        globalParticles.emitText("+300 GEM!", this.ballX, this.ballY - 18, "#FEF08A", 13);
+    if (this.isWon) return;
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed && ptr.isInside) {
+      const cellSize = 86;
+      const offX = 85;
+      const offY = 120;
+      const col = Math.floor((ptr.x - offX) / cellSize);
+      const row = Math.floor((ptr.y - offY) / cellSize);
+      if (row >= 0 && row < this.rows && col >= 0 && col < this.cols) {
+        this.cursor = { row, col };
+        this.cycleSlot(row, col);
       }
-    }
-
-    // Ball rises with floor when standing
-    if (onFloor) {
-      this.ballY -= scrollDelta;
-    }
-
-    // Recycle Top Platforms & Spawn at Bottom
-    this.floors = this.floors.filter((f) => f.y > -30);
-    while (this.floors.length < 8) {
-      const lowestY = Math.max(...this.floors.map((f) => f.y));
-      this.spawnFloor(lowestY + 110);
-    }
-
-    // Particles Update
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.life -= dt;
-      if (p.life <= 0) this.particles.splice(i, 1);
-    }
-
-    // Ceiling Crush Check (Fair Buffer)
-    if (this.ballY - this.ballRadius <= this.ceilingSpikeY + 4) {
-      this.gameOver = true;
-      this.screenShake = 0.8;
-      this.ctx.session.setStatus("game-over");
-      this.ctx.audio?.playExplosion?.();
-      globalParticles.emitBurst(this.ballX, this.ceilingSpikeY, 35, ["#EF4444", "#F59E0B", "#FFFFFF"], 100, 300);
-    } else if (this.ballY >= 680) {
-      // Bottom Bounce Guard
-      this.ballY = 680;
-      this.ballVy = -260;
     }
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (action === "MOVE_LEFT") this.moveLeft = isPressed;
-    if (action === "MOVE_RIGHT") this.moveRight = isPressed;
-    if (action === "RESTART" && isPressed) this.reset();
+    if (!isPressed || this.isPaused) return;
+    if (action === "RESTART") {
+      this.reset();
+      return;
+    }
+    if (this.isWon) return;
+
+    switch (action) {
+      case "MOVE_LEFT": this.cursor.col = Math.max(0, this.cursor.col - 1); break;
+      case "MOVE_RIGHT": this.cursor.col = Math.min(this.cols - 1, this.cursor.col + 1); break;
+      case "MOVE_UP": this.cursor.row = Math.max(0, this.cursor.row - 1); break;
+      case "MOVE_DOWN": this.cursor.row = Math.min(this.rows - 1, this.cursor.row + 1); break;
+      case "ACTION_PRIMARY":
+      case "ROTATE":
+      case "CONFIRM":
+        this.cycleSlot(this.cursor.row, this.cursor.col);
+        break;
+    }
   }
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
-  public getLevel(): number { return Math.floor(this.depth / 250) + 1; }
+  public getLevel(): number { return this.blueprintIdx + 1; }
+
+  public getTelemetry(): HudMetric[] {
+    const bp = BLUEPRINTS[this.blueprintIdx];
+    return [
+      { label: "PLAN", value: `${this.blueprintIdx + 1}/${BLUEPRINTS.length}`, accent: "cyan" },
+      { label: "PAR", value: bp.parParts, accent: "yellow" },
+      { label: "STATE", value: this.jammed ? "JAMMED" : "TORQUE OK", accent: this.jammed ? "pink" : "green" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
-    const ctx2d = (pr as any).getContext?.() as CanvasRenderingContext2D | undefined;
-    const w = pr.getWidth();
-    const h = pr.getHeight();
+    const w = renderer.getWidth();
+    const h = renderer.getHeight();
+    const bp = BLUEPRINTS[this.blueprintIdx];
 
-    pr.save();
-    if (this.screenShake > 0) {
-      const sx = (Math.random() - 0.5) * this.screenShake * 12;
-      const sy = (Math.random() - 0.5) * this.screenShake * 12;
-      pr.translate(sx, sy);
-    }
+    pr.clear("#120D08");
+    pr.drawGrid(10, 12, 60, "rgba(245, 158, 11, 0.05)", 0, 0);
 
-    const biome = this.getCurrentBiome();
+    pr.drawRect(14, 12, w - 28, 44, "rgba(28, 20, 14, 0.94)", true);
+    pr.drawRect(14, 12, w - 28, 44, "#F59E0B", false);
+    pr.drawText(`GEARWRIGHT • ${bp.name}`, 24, 39, { size: 13, color: "#FACC15", font: "monospace" });
+    pr.drawText(`STAGE ${this.blueprintIdx + 1}/${BLUEPRINTS.length}`, w - 24, 39, { size: 13, color: "#38BDF8", align: "right", font: "monospace" });
 
-    // 1. Dynamic Biome Gradient Background
-    if (ctx2d) {
-      const bgGrad = ctx2d.createLinearGradient(0, 0, 0, h);
-      bgGrad.addColorStop(0, biome.bgGradTop);
-      bgGrad.addColorStop(1, biome.bgGradBot);
-      ctx2d.fillStyle = bgGrad;
-      ctx2d.fillRect(0, 0, w, h);
-    } else {
-      pr.clear(biome.bgColor);
-    }
+    const cellSize = 86;
+    const offX = 85;
+    const offY = 120;
 
-    // Parallax Speed Shaft Grid
-    pr.drawGrid(8, 10, 60, "rgba(255, 255, 255, 0.03)", 0, (this.animTime * this.scrollSpeed * 0.5) % 60);
+    for (let r = 0; r < this.rows; r++) {
+      for (let c = 0; c < this.cols; c++) {
+        const s = this.grid[r][c];
+        const cx = offX + c * cellSize + cellSize / 2;
+        const cy = offY + r * cellSize + cellSize / 2;
 
-    // Left & Right Shaft Border Rails
-    pr.drawRect(0, 0, 20, h, "#0F172A", true);
-    pr.drawRect(w - 20, 0, 20, h, "#0F172A", true);
-    pr.drawLine(20, 0, 20, h, biome.accentColor, 2);
-    pr.drawLine(w - 20, 0, w - 20, h, biome.accentColor, 2);
+        pr.drawRect(offX + c * cellSize + 4, offY + r * cellSize + 4, cellSize - 8, cellSize - 8, "#1E1610", true);
+        if (this.cursor.row === r && this.cursor.col === c) {
+          pr.drawRect(offX + c * cellSize + 2, offY + r * cellSize + 2, cellSize - 4, cellSize - 4, "#00F0FF", false);
+        }
 
-    // 2. Ceiling Hazard Laser Spikes
-    const isNearCeiling = this.ballY < 130;
-    const spikeColor = isNearCeiling && Math.sin(this.animTime * 16) > 0 ? "#FFFFFF" : "#EF4444";
+        if (s.kind !== "empty") {
+          const rad = s.kind === "8T" ? 20 : s.kind === "24T" ? 36 : 28;
+          const col = s.jammed ? "#EF4444" : s.kind === "motor" ? "#38BDF8" : s.kind === "output" ? "#22C55E" : "#F59E0B";
+          pr.drawCircle(cx, cy, rad, col, true);
+          pr.drawCircle(cx, cy, rad - 7, "#1E1610", true);
+          // Rotating spoke indicator
+          pr.drawLine(cx, cy, cx + Math.cos(s.angle) * (rad - 2), cy + Math.sin(s.angle) * (rad - 2), "#FFFFFF", 3);
 
-    pr.drawRect(20, 0, w - 40, this.ceilingSpikeY, "rgba(239, 68, 68, 0.2)", true);
-    for (let sx = 20; sx < w - 20; sx += 20) {
-      pr.drawLine(sx, 0, sx + 10, this.ceilingSpikeY, spikeColor, 3);
-      pr.drawLine(sx + 10, this.ceilingSpikeY, sx + 20, 0, spikeColor, 3);
-    }
-    pr.drawLine(20, this.ceilingSpikeY, w - 20, this.ceilingSpikeY, "#EF4444", 2);
-
-    // 3. Multi-Layer Platforms with Glowing Edges & Gap Arrows
-    for (const f of this.floors) {
-      // Left Platform Bar
-      if (f.gapX > 20) {
-        const lw = f.gapX - 20;
-        pr.drawRect(20, f.y, lw, 14, biome.platformColor, true);
-        pr.drawRect(20, f.y, lw, 3, biome.accentColor, true);
-        pr.drawRect(20, f.y + 11, lw, 3, "rgba(0, 0, 0, 0.4)", true);
-      }
-
-      // Right Platform Bar
-      const rightX = f.gapX + f.gapWidth;
-      if (rightX < w - 20) {
-        const rw = w - 20 - rightX;
-        pr.drawRect(rightX, f.y, rw, 14, biome.platformColor, true);
-        pr.drawRect(rightX, f.y, rw, 3, biome.accentColor, true);
-        pr.drawRect(rightX, f.y + 11, rw, 3, "rgba(0, 0, 0, 0.4)", true);
-      }
-
-      // Gap Guide Marker (Subtle pulsing indicator)
-      const gx = f.gapX + f.gapWidth / 2;
-      const gapAlpha = (Math.sin(this.animTime * 6 + f.id) + 1) * 0.15 + 0.1;
-      pr.drawLine(f.gapX, f.y, f.gapX + f.gapWidth, f.y, `rgba(255, 255, 255, ${gapAlpha})`, 1);
-
-      // Collectible Floating Diamond
-      if (f.hasGem) {
-        const gemPulse = Math.sin(this.animTime * 6 + f.id) * 3;
-        pr.drawCircle(gx, f.y + 7, 9 + gemPulse, "rgba(254, 240, 138, 0.25)", true);
-        // Diamond Shape
-        if (ctx2d) {
-          ctx2d.fillStyle = "#FEF08A";
-          ctx2d.beginPath();
-          ctx2d.moveTo(gx, f.y + 7 - 7);
-          ctx2d.lineTo(gx + 6, f.y + 7);
-          ctx2d.lineTo(gx, f.y + 7 + 7);
-          ctx2d.lineTo(gx - 6, f.y + 7);
-          ctx2d.closePath();
-          ctx2d.fill();
-
-          ctx2d.fillStyle = "#FFFFFF";
-          ctx2d.beginPath();
-          ctx2d.moveTo(gx - 2, f.y + 7 - 4);
-          ctx2d.lineTo(gx + 2, f.y + 7 - 4);
-          ctx2d.lineTo(gx, f.y + 7);
-          ctx2d.closePath();
-          ctx2d.fill();
+          const label = s.kind === "motor" ? `+${bp.motor.rpm}` : s.kind === "output" ? `${s.rpm}/${s.targetRpm}` : s.kind;
+          pr.drawText(label, cx, cy + 4, { size: 10, color: "#FFFFFF", align: "center", font: "monospace" });
+        } else {
+          pr.drawCircle(cx, cy, 4, "#475569", true);
         }
       }
     }
 
-    // 4. Spark & Smoke Particles
-    for (const p of this.particles) {
-      const alpha = p.life / p.maxLife;
-      pr.drawCircle(p.x, p.y, 2.5 * alpha, p.color, true);
-    }
+    this.ctx.particles.render(pr);
 
-    // 5. 3D Chrome Metallic Pinball
-    const bx = this.ballX;
-    const by = this.ballY;
-
-    // Ball Ambient Glow
-    pr.drawCircle(bx, by, this.ballRadius + 4, biome.glowColor, true);
-
-    // Ball Outer Chrome Sphere
-    pr.drawCircle(bx, by, this.ballRadius, "#0F172A", true);
-    pr.drawCircle(bx, by, this.ballRadius - 1, biome.accentColor, true);
-
-    // 3D Glass / Metallic Specular Highlights
-    pr.drawCircle(bx - 3, by - 3, this.ballRadius * 0.55, "#FFFFFF", true);
-    pr.drawCircle(bx - 4, by - 4, 3, "#FFFFFF", true);
-
-    // Particle Bursts
-    globalParticles.render(pr);
-
-    pr.restore();
-
-    // 6. Top Cyber HUD
-    pr.drawRect(12, 12, w - 24, 44, "rgba(8, 14, 28, 0.94)", true);
-    pr.drawRect(12, 12, w - 24, 44, biome.accentColor, false);
-
-    pr.drawText(`DEPTH: ${Math.floor(this.depth)}M`, 24, 28, { size: 14, color: "#FFD84D", font: "monospace" });
-    pr.drawText(`${biome.name}`, w / 2, 28, { size: 11, color: biome.accentColor, align: "center", font: "monospace" });
-    pr.drawText(`SCORE: ${this.score}`, w - 24, 28, { size: 13, color: "#34D399", align: "right", font: "monospace" });
-
-    // Controls Legend (Bottom-Left)
-    pr.drawRect(16, h - 30, 280, 20, "rgba(8, 14, 28, 0.9)", true);
-    pr.drawText("[← / → or A / D: STEER BALL  •  R: RETRY]", 156, h - 17, {
-      size: 8,
-      color: "#CBD5E1",
-      align: "center",
-      font: "monospace",
+    pr.drawText("[CLICK / SPACE: CYCLE GEAR (16T -> 8T -> 24T)  •  MATCH OUTPUT RPM & SPIN]", w / 2, h - 18, {
+      size: 9, color: "#CBD5E1", align: "center", font: "monospace",
     });
 
-    // Game Over Overlay
-    if (this.gameOver) {
-      pr.drawRect(0, h / 2 - 50, w, 100, "rgba(8, 14, 28, 0.96)", true);
-      pr.drawRect(0, h / 2 - 50, w, 100, "#EF4444", false);
-      pr.drawText("CRUSHED BY CEILING — DROP TERMINATED", w / 2, h / 2 - 12, { size: 18, color: "#EF4444", align: "center", font: "monospace" });
-      pr.drawText("PRESS [R] TO DROP AGAIN", w / 2, h / 2 + 18, { size: 12, color: "#CBD5E1", align: "center", font: "monospace" });
+    if (this.isWon) {
+      pr.drawRect(0, h / 2 - 44, w, 88, "rgba(18, 13, 8, 0.95)", true);
+      pr.drawRect(0, h / 2 - 44, w, 88, "#22C55E", false);
+      pr.drawText(this.campaignWon ? "MASTER CLOCKWORK COMPLETE!" : "GEAR TRAIN SYNCHRONIZED!", w / 2, h / 2 - 8, {
+        size: 20, color: "#22C55E", align: "center", font: "monospace",
+      });
+      pr.drawText(this.campaignWon ? "PRESS [R] TO PLAY AGAIN" : "NEXT BLUEPRINT LOADING...", w / 2, h / 2 + 20, {
+        size: 12, color: "#CBD5E1", align: "center", font: "monospace",
+      });
     }
   }
 }
+
+export const BallDropGame = GearwrightGame;

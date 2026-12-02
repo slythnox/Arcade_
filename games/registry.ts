@@ -154,15 +154,8 @@ export const gameRegistry: readonly GameDefinition[] = [
 /** Games visible in the main ARCADE_ game library (60 cartridges). */
 export const arcadeRegistry: readonly GameDefinition[] = gameRegistry;
 
-/** Legacy labs registry fallback. */
-export const labsRegistry: readonly GameDefinition[] = [];
-
 export function getArcadeGames(): readonly GameDefinition[] {
   return arcadeRegistry;
-}
-
-export function getLabsGames(): readonly GameDefinition[] {
-  return [];
 }
 
 export function getAllGames(): readonly GameDefinition[] {

@@ -18,7 +18,6 @@ export function drawGravityRunner(
   scale: number = 2.4
 ): void {
   const pr = renderer as PixelRenderer;
-  const ctx2d = (pr as any).getContext?.() as CanvasRenderingContext2D | undefined;
 
   pr.save();
   pr.translate(cx, cy);

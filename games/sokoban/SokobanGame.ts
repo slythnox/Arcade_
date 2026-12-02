@@ -3,7 +3,6 @@ import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
 import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
 
 enum Tile {
   FLOOR = " ",
@@ -18,6 +17,9 @@ enum Tile {
 interface State {
   grid: string[][];
   playerPos: { x: number; y: number };
+  score: number;
+  moves: number;
+  pushes: number;
 }
 
 // 15 100% Verified, Mathematically Solvable Classic Sokoban Levels (Equal Box & Goal Counts)
@@ -104,13 +106,13 @@ const VERIFIED_LEVELS = [
   ],
   // Level 10: Symmetrical Dock (4 Boxes)
   [
-    " ####### ",
-    " #  .  # ",
-    "##$#.#$##",
-    "# . @ . #",
-    "##$#.#$##",
-    " #  .  # ",
-    " ####### ",
+    "########",
+    "#  ..  #",
+    "# #..# #",
+    "# $$$$ #",
+    "#  @   #",
+    "#      #",
+    "########",
   ],
   // Level 11: The Quad Pocket (4 Boxes)
   [
@@ -149,17 +151,18 @@ const VERIFIED_LEVELS = [
     "  #  .  #  ",
     "### ... ###",
     "#  $$#$$  #",
-    "#   $@$   #",
+    "#   $@    #",
     "###  .  ###",
     "  #######  ",
   ],
-  // Level 15: Grandmaster Terminal (6 Boxes)
+  // Level 15: Grandmaster Terminal (7 Boxes)
   [
     " ######### ",
     " # ..... # ",
     " # .   . # ",
-    "## #$#$# ##",
+    "## #   # ##",
     "#  $$$$$  #",
+    "#  $   $  #",
     "#    @    #",
     "###########",
   ],
@@ -173,6 +176,7 @@ export class SokobanGame implements GameInstance {
   private playerFacing: "up" | "down" | "left" | "right" = "down";
   private undoStack: State[] = [];
   private score: number = 0;
+  private levelStartScore: number = 0;
   private moves: number = 0;
   private pushes: number = 0;
   private isWon: boolean = false;
@@ -188,17 +192,21 @@ export class SokobanGame implements GameInstance {
     if (seed !== undefined) {
       this.ctx.random.reset(seed);
     }
+    this.currentLevel = 0;
     this.moves = 0;
     this.pushes = 0;
     this.score = 0;
+    this.levelStartScore = 0;
     this.isWon = false;
     this.isPaused = false;
-    this.loadLevel(this.currentLevel);
+    this.ctx.particles.clear();
+    this.loadLevel(0);
   }
 
   private loadLevel(levelIndex: number): void {
     if (levelIndex >= VERIFIED_LEVELS.length) levelIndex = 0;
     this.currentLevel = levelIndex;
+    this.levelStartScore = this.score;
     this.grid = VERIFIED_LEVELS[levelIndex].map((row) => row.split(""));
     this.undoStack = [];
     this.isWon = false;
@@ -213,7 +221,7 @@ export class SokobanGame implements GameInstance {
       }
     }
 
-    globalParticles.emitText(`LEVEL ${this.currentLevel + 1}/${VERIFIED_LEVELS.length}`, 300, 320, "#38BDF8", 22);
+    this.ctx.particles.emitText(`LEVEL ${this.currentLevel + 1}/${VERIFIED_LEVELS.length}`, 300, 320, "#38BDF8", 22);
   }
 
   private saveState(): void {
@@ -221,6 +229,9 @@ export class SokobanGame implements GameInstance {
     this.undoStack.push({
       grid: this.grid.map((row) => [...row]),
       playerPos: { ...this.playerPos },
+      score: this.score,
+      moves: this.moves,
+      pushes: this.pushes,
     });
   }
 
@@ -229,8 +240,11 @@ export class SokobanGame implements GameInstance {
       const state = this.undoStack.pop()!;
       this.grid = state.grid;
       this.playerPos = state.playerPos;
+      this.score = state.score;
+      this.moves = state.moves;
+      this.pushes = state.pushes;
       this.ctx.audio?.playMove?.();
-      globalParticles.emitText("UNDO", 300, 160, "#94A3B8", 16);
+      this.ctx.particles.emitText("UNDO", 300, 160, "#94A3B8", 16);
     }
   }
 
@@ -263,10 +277,10 @@ export class SokobanGame implements GameInstance {
         this.moves++;
         this.pushes++;
 
-        if (pushTarget === Tile.GOAL) {
+        if (pushTarget === Tile.GOAL && target !== Tile.BOX_ON_GOAL) {
           this.ctx.audio?.playCoin?.();
           this.score += 200;
-          globalParticles.emitBurst(300, 350, 16, ["#34D399", "#FBBF24", "#FFFFFF"], 50, 180);
+          this.ctx.particles.emitBurst(300, 350, 16, ["#34D399", "#FBBF24", "#FFFFFF"], 50, 180);
         } else {
           this.ctx.audio?.playHit?.();
         }
@@ -296,10 +310,15 @@ export class SokobanGame implements GameInstance {
     if (uncompleted === 0) {
       this.isWon = true;
       this.score += 1500;
-      this.ctx.session.setStatus("ready");
       this.ctx.audio?.playVictory?.();
-      globalParticles.emitBurst(300, 350, 45, ["#34D399", "#38BDF8", "#FBBF24", "#FFFFFF"], 80, 260);
-      globalParticles.emitText("LEVEL COMPLETE!", 300, 130, "#34D399", 24);
+      this.ctx.particles.emitBurst(300, 350, 45, ["#34D399", "#38BDF8", "#FBBF24", "#FFFFFF"], 80, 260);
+      if (this.currentLevel >= VERIFIED_LEVELS.length - 1) {
+        this.score += 2500;
+        this.ctx.particles.emitText("ALL LEVELS CLEARED!", 300, 130, "#FBBF24", 24);
+        this.ctx.session.endSession("won");
+      } else {
+        this.ctx.particles.emitText("LEVEL COMPLETE!", 300, 130, "#34D399", 24);
+      }
     }
   }
 
@@ -313,8 +332,38 @@ export class SokobanGame implements GameInstance {
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
+    if (this.isPaused) return;
     this.animTime += dt;
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed) {
+      if (this.isWon) {
+        if (this.currentLevel >= VERIFIED_LEVELS.length - 1) {
+          this.currentLevel = 0;
+          this.reset();
+        } else {
+          this.nextLevel();
+        }
+        return;
+      }
+      const w = 600;
+      const h = 700;
+      const maxR = this.grid.length;
+      const maxC = this.grid[0].length;
+      const tileSize = Math.floor(Math.min(56, Math.min((w - 60) / maxC, (h - 140) / maxR)));
+      const originX = Math.floor((w - maxC * tileSize) / 2);
+      const originY = Math.floor((h - maxR * tileSize) / 2) + 12;
+      const px = originX + (this.playerPos.x + 0.5) * tileSize;
+      const py = originY + (this.playerPos.y + 0.5) * tileSize;
+      const dx = ptr.x - px;
+      const dy = ptr.y - py;
+      if (Math.abs(dx) > Math.abs(dy)) {
+        if (Math.abs(dx) > tileSize * 0.35) this.move(dx > 0 ? 1 : -1, 0);
+      } else if (Math.abs(dy) > tileSize * 0.35) {
+        this.move(0, dy > 0 ? 1 : -1);
+      }
+    }
   }
 
   public render(renderer: Renderer): void {
@@ -447,7 +496,7 @@ export class SokobanGame implements GameInstance {
     }
 
     // Particles
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // Top Header HUD
     pr.drawRect(16, 12, w - 32, 42, "rgba(8, 14, 28, 0.94)", true);
@@ -475,7 +524,7 @@ export class SokobanGame implements GameInstance {
 
     // Sub-Board Controls HUD
     pr.drawRect(16, h - 34, w - 32, 22, "rgba(8, 14, 28, 0.92)", true);
-    pr.drawText("[ARROWS/WASD: PUSH CRATES  •  Z/U/SPACE: UNDO  •  N: NEXT  •  R: RESTART]", w / 2, h - 19, {
+    pr.drawText("[ARROWS/WASD: PUSH CRATES  •  Z/U/SPACE: UNDO  •  CLICK: STEP  •  R: RESTART]", w / 2, h - 19, {
       size: 7.8,
       color: "#CBD5E1",
       align: "center",
@@ -502,12 +551,13 @@ export class SokobanGame implements GameInstance {
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (!isPressed) return;
+    if (!isPressed || this.isPaused) return;
 
     if (this.isWon) {
       if (action === "ACTION_PRIMARY" || action === "CONFIRM" || action === "MOVE_RIGHT") {
         this.nextLevel();
       } else if (action === "RESTART") {
+        this.currentLevel = 0;
         this.reset();
       }
       return;
@@ -531,18 +581,25 @@ export class SokobanGame implements GameInstance {
       case "BACK":
         this.undo();
         break;
-      case "CONFIRM":
-        this.nextLevel();
-        break;
       case "RESTART":
-        this.reset();
+        this.score = this.levelStartScore;
+        this.loadLevel(this.currentLevel);
         break;
     }
   }
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void {
+    this.ctx.particles.clear();
+  }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.currentLevel + 1; }
+  public getTelemetry() {
+    return [
+      { label: "LEVEL", value: `${this.currentLevel + 1}/${VERIFIED_LEVELS.length}`, accent: "cyan" as const },
+      { label: "MOVES", value: this.moves },
+      { label: "PUSHES", value: this.pushes },
+    ];
+  }
 }

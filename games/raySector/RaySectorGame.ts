@@ -2,7 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 
 interface Enemy {
   id: number;
@@ -155,6 +155,11 @@ export class RaySectorGame implements GameInstance {
   private shootCooldown: number = 0;
   private damageFlash: number = 0;
   private enemyIdCounter: number = 0;
+  private zBuffer: Float32Array = new Float32Array(600);
+  private cachedCtx: CanvasRenderingContext2D | null = null;
+  private cachedSkyGrad: CanvasGradient | null = null;
+  private cachedFloorGrad: CanvasGradient | null = null;
+  private cachedHorizonY: number = 0;
 
   // Assets & Pre-rasterized Pixel Canvases
   private opponentImage: HTMLImageElement | null = null;
@@ -222,6 +227,13 @@ export class RaySectorGame implements GameInstance {
     this.playerHp = 100;
     this.ammo = 60;
     this.gameOver = false;
+    this.paused = false;
+    this.movingForward = false;
+    this.movingBackward = false;
+    this.strafeLeft = false;
+    this.strafeRight = false;
+    this.turningLeft = false;
+    this.turningRight = false;
     this.recoil = 0;
     this.shootCooldown = 0;
     this.damageFlash = 0;
@@ -229,6 +241,7 @@ export class RaySectorGame implements GameInstance {
     this.particles = [];
     this.casings = [];
     this.smokePuffs = [];
+    this.ctx.particles.clear();
     this.initEndlessLoopMap();
   }
 
@@ -445,7 +458,13 @@ export class RaySectorGame implements GameInstance {
   }
 
   public update(dt: number): void {
+    this.ctx.particles.update(dt);
     if (this.paused || this.gameOver) return;
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed) {
+      this.shoot();
+    }
 
     this.animTimer += dt;
 
@@ -607,7 +626,7 @@ export class RaySectorGame implements GameInstance {
           this.lives--;
           if (this.lives <= 0) {
             this.gameOver = true;
-            this.ctx.session.setStatus("game-over");
+            this.ctx.session.endSession("lost");
           } else {
             this.playerHp = 100;
             this.posX = 3.5;
@@ -655,12 +674,30 @@ export class RaySectorGame implements GameInstance {
     }
   }
 
-  public pause(): void { this.paused = true; }
+  public pause(): void {
+    this.paused = true;
+    this.movingForward = false;
+    this.movingBackward = false;
+    this.strafeLeft = false;
+    this.strafeRight = false;
+    this.turningLeft = false;
+    this.turningRight = false;
+  }
   public resume(): void { this.paused = false; }
-  public destroy(): void {}
+  public destroy(): void {
+    this.particles = [];
+    this.ctx.particles.clear();
+  }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level + Math.floor(this.eliminations / 5); }
   public getLives(): number { return this.lives; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "HP", value: `${Math.max(0, this.playerHp)}%`, accent: "pink" },
+      { label: "AMMO", value: this.ammo, accent: "yellow" },
+      { label: "KILLS", value: this.eliminations, accent: "cyan" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -677,15 +714,27 @@ export class RaySectorGame implements GameInstance {
     // 1. Atmosphere: Multi-Layered Cosmic Cyber-Skybox
     if (rawCtx) {
       const horizonY = sceneH / 2;
+      if (this.cachedCtx !== rawCtx || this.cachedHorizonY !== horizonY) {
+        this.cachedCtx = rawCtx;
+        this.cachedHorizonY = horizonY;
+
+        const skyGrad = rawCtx.createLinearGradient(0, 0, 0, horizonY);
+        skyGrad.addColorStop(0, "#010206");
+        skyGrad.addColorStop(0.35, "#05091a");
+        skyGrad.addColorStop(0.70, "#100a26");
+        skyGrad.addColorStop(0.92, "#1d103b");
+        skyGrad.addColorStop(1, "#28174f");
+        this.cachedSkyGrad = skyGrad;
+
+        const floorGrad = rawCtx.createLinearGradient(0, horizonY, 0, sceneH);
+        floorGrad.addColorStop(0, "#060a14");
+        floorGrad.addColorStop(0.35, "#0d1527");
+        floorGrad.addColorStop(1, "#152038");
+        this.cachedFloorGrad = floorGrad;
+      }
 
       // A. Deep Cosmic Nebula Gradient
-      const skyGrad = rawCtx.createLinearGradient(0, 0, 0, horizonY);
-      skyGrad.addColorStop(0, "#010206");
-      skyGrad.addColorStop(0.35, "#05091a");
-      skyGrad.addColorStop(0.70, "#100a26");
-      skyGrad.addColorStop(0.92, "#1d103b");
-      skyGrad.addColorStop(1, "#28174f");
-      rawCtx.fillStyle = skyGrad;
+      rawCtx.fillStyle = this.cachedSkyGrad!;
       rawCtx.fillRect(0, 0, w, horizonY);
 
       // 360-Degree Continuous Yaw Parallax
@@ -822,11 +871,7 @@ export class RaySectorGame implements GameInstance {
       rawCtx.fillRect(0, horizonY - 1, w, 2);
 
       // Sci-Fi Metallic Grid Floor with Depth Shading
-      const floorGrad = rawCtx.createLinearGradient(0, horizonY, 0, sceneH);
-      floorGrad.addColorStop(0, "#060a14");
-      floorGrad.addColorStop(0.35, "#0d1527");
-      floorGrad.addColorStop(1, "#152038");
-      rawCtx.fillStyle = floorGrad;
+      rawCtx.fillStyle = this.cachedFloorGrad!;
       rawCtx.fillRect(0, horizonY, w, sceneH / 2);
 
       // Converging Vertical Perspective Rays
@@ -855,8 +900,13 @@ export class RaySectorGame implements GameInstance {
       pr.drawRect(0, sceneH / 2, w, sceneH / 2, "#151d2d", true);
     }
 
-    // 2. 2.5D DDA Raycasting Engine
-    const zBuffer: number[] = new Array(w).fill(0);
+    // 2. 2.5D DDA Raycasting Engine (zero per-frame heap allocation)
+    if (this.zBuffer.length !== w) {
+      this.zBuffer = new Float32Array(w);
+    } else {
+      this.zBuffer.fill(0);
+    }
+    const zBuffer = this.zBuffer;
 
     for (let x = 0; x < w; x++) {
       const cameraX = (2 * x) / w - 1;

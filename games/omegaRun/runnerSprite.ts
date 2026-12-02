@@ -120,7 +120,7 @@ export function drawRunnerBehindSprite(
 /**
  * Jumping Hurdle Pose
  */
-function drawJumpingPose(pr: PixelRenderer, animTime: number): void {
+function drawJumpingPose(pr: PixelRenderer, _animTime: number): void {
   const ty = -74;
 
   // Head

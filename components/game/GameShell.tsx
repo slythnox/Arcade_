@@ -5,11 +5,20 @@ import React, { useRef, useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { getGameBySlug, createGameInstance } from "@/games/registry";
 import { GameEngine } from "@/engine/GameEngine";
-import type { GameStatus, GameAction } from "@/core/types/game";
+import type { SessionReplay } from "@/engine/GameSession";
+import type { GameStatus, GameAction, HudMetric, SessionOutcome } from "@/core/types/game";
+import { seedFromDateString } from "@/core/math/random";
 import { CRTOverlay } from "../environment/CRTOverlay";
 import { SteamLaunchOverlay } from "./SteamLaunchOverlay";
-import { recordGameSessionEnd, loadPlayerStats } from "@/lib/storage/gameProgress";
-import { loadPlayerSettings } from "@/lib/storage/settings";
+import {
+  recordGameSessionEnd,
+  loadPlayerStats,
+  saveBestScoreIfHigher,
+  getTodayDateKey,
+  saveLastReplay,
+  loadLastReplay,
+} from "@/lib/storage/gameProgress";
+import { loadPlayerSettings, savePlayerSettings } from "@/lib/storage/settings";
 import { getAudioManager } from "@/engine/audio/AudioManager";
 import { track } from "@/lib/analytics/tracker";
 import { formatScore } from "@/core/utils";
@@ -37,6 +46,10 @@ import {
   ArrowRight,
   Gamepad2,
   Tv,
+  Calendar,
+  Film,
+  Square,
+  Trophy,
 } from "lucide-react";
 
 /* ─────────────── 4-Way & 8-Way Radial Directional Navigation Dial ─────────────── */
@@ -306,6 +319,7 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
   const accentBorder = isLabs ? "rgba(168, 121, 255, 0.3)" : "rgba(255, 216, 77, 0.3)";
   const specsLabel = isLabs ? "LABS EXPERIMENT" : "CARTRIDGE SPECS";
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
 
@@ -314,10 +328,25 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
   const [level, setLevel] = useState(1);
   const [lines, setLines] = useState<number | undefined>(undefined);
   const [lives, setLives] = useState<number | undefined>(undefined);
+  const [customMetrics, setCustomMetrics] = useState<HudMetric[]>([]);
+  const [outcome, setOutcome] = useState<SessionOutcome>("none");
+  const [isNewRecord, setIsNewRecord] = useState(false);
+  const [isReplaying, setIsReplaying] = useState(false);
+  const [savedReplay, setSavedReplay] = useState<SessionReplay | null>(null);
+  const [dailyMode, setDailyMode] = useState(false);
+  const [dailyBestScore, setDailyBestScore] = useState(0);
+  const [activeSeed, setActiveSeed] = useState<number>(1337);
+  const [showTouchOverride, setShowTouchOverride] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [crtEnabled, setCrtEnabled] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(false);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number } | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [highScore, setHighScore] = useState(0);
+
+  const dailyModeRef = useRef(false);
+  const dailyKeyRef = useRef<string>(getTodayDateKey());
+  const runRecordedRef = useRef(false);
   const [showSteamLaunch, setShowSteamLaunch] = useState(false);
   const [clockTime, setClockTime] = useState("");
   const [hasCartridgeError, setHasCartridgeError] = useState(false);
@@ -356,12 +385,20 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
   // Settings & Fullscreen listener
   useEffect(() => {
     const settings = loadPlayerSettings();
+    const audio = getAudioManager();
+    audio.setVolume(settings.volume);
+    audio.setMuted(!settings.soundEnabled);
     setIsMuted(!settings.soundEnabled);
-    setCrtEnabled(settings.crtEnabled);
+    setCrtEnabled(settings.crtEnabled || settings.scanlinesEnabled);
+    setReducedMotion(settings.reducedMotion);
 
     if (game) {
       const stats = loadPlayerStats();
+      const todayKey = getTodayDateKey();
+      dailyKeyRef.current = todayKey;
       setHighScore(stats.highScores[game.id] || 0);
+      setDailyBestScore(stats.bestDailyScores?.[game.id]?.[todayKey] || 0);
+      setSavedReplay(loadLastReplay(game.id));
     }
 
     const handleFullscreenChange = () => {
@@ -376,6 +413,42 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
     return () => document.removeEventListener("fullscreenchange", handleFullscreenChange);
   }, [game]);
 
+  // Aspect-ratio preserving responsive stage measurement & DPR sync
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+
+    const LOGICAL_WIDTH = 600;
+    const LOGICAL_HEIGHT = 700;
+
+    const updateStageMetrics = () => {
+      const cw = Math.max(1, viewport.clientWidth - 4);
+      const ch = Math.max(1, viewport.clientHeight - 4);
+      const scale = Math.min(cw / LOGICAL_WIDTH, ch / LOGICAL_HEIGHT);
+      const fittedW = Math.max(1, Math.floor(LOGICAL_WIDTH * scale));
+      const fittedH = Math.max(1, Math.floor(LOGICAL_HEIGHT * scale));
+      setStageSize((prev) =>
+        prev && prev.width === fittedW && prev.height === fittedH ? prev : { width: fittedW, height: fittedH }
+      );
+
+      if (engineRef.current) {
+        const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
+        engineRef.current.resize(LOGICAL_WIDTH, LOGICAL_HEIGHT, dpr);
+      }
+    };
+
+    updateStageMetrics();
+
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateStageMetrics) : null;
+    observer?.observe(viewport);
+    window.addEventListener("resize", updateStageMetrics);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updateStageMetrics);
+    };
+  }, [hasCartridgeError, isFullscreen, controlLayout]);
+
   // Instant Auto-Start on Mount
   useEffect(() => {
     if (!game || !canvasRef.current) return;
@@ -388,10 +461,47 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
     }
 
     try {
+      const params =
+        typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+      const isDailyParam = params?.get("mode") === "daily";
+      const explicitSeed = params?.get("seed");
+      const todayKey = getTodayDateKey();
+      dailyKeyRef.current = todayKey;
+
+      let initialSeed = 1337;
+      if (isDailyParam) {
+        initialSeed = seedFromDateString(`${todayKey}:${game.id}`);
+        dailyModeRef.current = true;
+        setDailyMode(true);
+      } else if (explicitSeed && Number.isFinite(Number(explicitSeed))) {
+        initialSeed = Math.abs(Math.floor(Number(explicitSeed))) || 1337;
+        dailyModeRef.current = false;
+        setDailyMode(false);
+      } else {
+        // Fresh client-side run seed when launching interactively
+        if (typeof window !== "undefined" && typeof window.crypto?.getRandomValues === "function") {
+          const buf = new Uint32Array(1);
+          window.crypto.getRandomValues(buf);
+          initialSeed = (buf[0] % 999999) + 1;
+        } else {
+          initialSeed = (Date.now() % 999999) + 1;
+        }
+        dailyModeRef.current = false;
+        setDailyMode(false);
+      }
+
+      runRecordedRef.current = false;
+      setOutcome("none");
+      setIsNewRecord(false);
+      setActiveSeed(initialSeed);
+
       const engine = new GameEngine({
         canvas: canvasRef.current,
         gameId: game.id,
+        seed: initialSeed,
         pixelSize: 2,
+        logicalWidth: 600,
+        logicalHeight: 700,
       });
       engineRef.current = engine;
 
@@ -401,13 +511,37 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
         setStatus(s.status);
         setScore(s.score);
         setLevel(s.level);
-        setLines(s.lines > 0 || game.id === "tetris" ? s.lines : undefined);
-        setLives(game.id === "breakout" ? s.lives : undefined);
+        setLines(s.hasLinesMetric ? s.lines : undefined);
+        setLives(s.hasLivesMetric ? s.lives : undefined);
+        setCustomMetrics(s.customMetrics);
+        setOutcome(s.outcome);
+        setIsReplaying(s.isReplaying);
+        setActiveSeed(s.seed);
 
-        if (s.status === "game-over") {
-          const { isNewHighScore } = recordGameSessionEnd(game.id, s.score, s.elapsedTime);
+        if (!s.isReplaying && s.status === "game-over" && !runRecordedRef.current) {
+          runRecordedRef.current = true;
+          const activeDailyKey = dailyModeRef.current ? dailyKeyRef.current : undefined;
+          const resolvedOutcome = s.outcome === "none" ? "lost" : s.outcome;
+          const { isNewHighScore, isNewDailyBest, stats } = recordGameSessionEnd(
+            game.id,
+            s.score,
+            s.elapsedTime,
+            resolvedOutcome,
+            activeDailyKey
+          );
           if (isNewHighScore) {
             setHighScore(s.score);
+            setIsNewRecord(true);
+          } else {
+            setHighScore(stats.highScores[game.id] || 0);
+          }
+          if (activeDailyKey && isNewDailyBest) {
+            setDailyBestScore(s.score);
+          }
+          const replay = s.exportReplay();
+          if (replay.finalTick > 0) {
+            saveLastReplay(game.id, replay);
+            setSavedReplay(replay);
           }
           track("game_complete", { gameId: game.id, score: s.score, duration: s.elapsedTime });
         }
@@ -439,7 +573,8 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === "m" || e.key === "M") {
         e.preventDefault();
-        getAudioManager().toggleMute();
+        const nextMuted = getAudioManager().toggleMute();
+        savePlayerSettings({ soundEnabled: !nextMuted });
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -449,6 +584,14 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
       unsubscribeAudio();
       window.removeEventListener("keydown", handleKeyDown);
       if (engineRef.current) {
+        const s = engineRef.current.getSession();
+        if (!s.isReplaying && s.score > 0 && !runRecordedRef.current) {
+          const activeDailyKey = dailyModeRef.current ? dailyKeyRef.current : undefined;
+          saveBestScoreIfHigher(game.id, s.score, activeDailyKey);
+          if (s.tickCount > 0) {
+            saveLastReplay(game.id, s.exportReplay());
+          }
+        }
         engineRef.current.destroy();
         engineRef.current = null;
       }
@@ -474,17 +617,88 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
   };
 
   const handleRestart = () => {
-    if (engineRef.current) {
-      engineRef.current.restart();
-      track("game_restart", { gameId: game?.id });
+    if (engineRef.current && game) {
+      const s = engineRef.current.getSession();
+      if (!s.isReplaying && s.score > 0 && !runRecordedRef.current) {
+        const activeDailyKey = dailyModeRef.current ? dailyKeyRef.current : undefined;
+        const res = saveBestScoreIfHigher(game.id, s.score, activeDailyKey);
+        setHighScore(res.highScore);
+        if (s.tickCount > 0) {
+          const rep = s.exportReplay();
+          saveLastReplay(game.id, rep);
+          setSavedReplay(rep);
+        }
+      }
+      runRecordedRef.current = false;
+      setOutcome("none");
+      setIsNewRecord(false);
+      const nextSeed = dailyModeRef.current
+        ? seedFromDateString(`${dailyKeyRef.current}:${game.id}`)
+        : typeof window !== "undefined" && typeof window.crypto?.getRandomValues === "function"
+          ? ((() => {
+              const buf = new Uint32Array(1);
+              window.crypto.getRandomValues(buf);
+              return (buf[0] % 999999) + 1;
+            })())
+          : (Date.now() % 999999) + 1;
+      engineRef.current.restart(nextSeed);
+      track("game_restart", { gameId: game.id });
     }
   };
 
-  const handleToggleMute = () => {
-    getAudioManager().toggleMute();
+  const handleToggleDailySeed = () => {
+    if (!engineRef.current || !game) return;
+    const nextDaily = !dailyMode;
+    dailyModeRef.current = nextDaily;
+    setDailyMode(nextDaily);
+    runRecordedRef.current = false;
+    setOutcome("none");
+    setIsNewRecord(false);
+
+    const todayKey = getTodayDateKey();
+    dailyKeyRef.current = todayKey;
+
+    const nextSeed = nextDaily
+      ? seedFromDateString(`${todayKey}:${game.id}`)
+      : typeof window !== "undefined" && typeof window.crypto?.getRandomValues === "function"
+        ? ((() => {
+            const buf = new Uint32Array(1);
+            window.crypto.getRandomValues(buf);
+            return (buf[0] % 999999) + 1;
+          })())
+        : (Date.now() % 999999) + 1;
+
+    engineRef.current.restart(nextSeed);
   };
 
-  // Virtual Touch Button Trigger for Mobile Controls
+  const handleToggleReplay = () => {
+    if (!engineRef.current || !game) return;
+    if (engineRef.current.isPlayingReplay()) {
+      engineRef.current.stopPlayback(false);
+      setIsReplaying(false);
+      return;
+    }
+
+    const liveSession = engineRef.current.getSession();
+    const candidate =
+      savedReplay ??
+      (liveSession.tickCount > 0 && liveSession.replayInputs.length > 0
+        ? liveSession.exportReplay()
+        : null);
+    if (!candidate) return;
+
+    runRecordedRef.current = false;
+    engineRef.current.startPlayback(candidate, () => {
+      setIsReplaying(false);
+    });
+  };
+
+  const handleToggleMute = () => {
+    const nextMuted = getAudioManager().toggleMute();
+    savePlayerSettings({ soundEnabled: !nextMuted });
+  };
+
+  // Virtual Touch Button Trigger routed through public InputManager API
   const triggerAction = (action: GameAction, isPressed: boolean) => {
     if (!engineRef.current) return;
     if (action === "PAUSE" && isPressed) {
@@ -496,13 +710,7 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
       return;
     }
 
-    // Dispatch to input listeners & active session
-    engineRef.current.getSession().recordInput(action, isPressed);
-    // Directly dispatch to active game instance
-    const activeGame = (engineRef.current as unknown as { game: { handleInput: (a: GameAction, p: boolean) => void } | null }).game;
-    if (activeGame) {
-      activeGame.handleInput(action, isPressed);
-    }
+    engineRef.current.getInput().triggerAction(action, isPressed);
   };
 
   if (!game) {
@@ -717,10 +925,29 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
               fontFamily: "var(--font-mono)",
             }}
           >
-            <div style={{ fontSize: "10px", color: "var(--color-text-dim)", textTransform: "uppercase", marginBottom: "2px" }}>
-              CURRENT SCORE
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "2px" }}>
+              <span style={{ fontSize: "10px", color: "var(--color-text-dim)", textTransform: "uppercase" }}>
+                CURRENT SCORE
+              </span>
+              {outcome !== "none" && (
+                <span
+                  data-testid="session-outcome-badge"
+                  style={{
+                    fontSize: "9px",
+                    fontWeight: 900,
+                    padding: "1px 6px",
+                    borderRadius: "3px",
+                    color: outcome === "won" ? "#04060d" : "#ffffff",
+                    backgroundColor: outcome === "won" ? "#4ade80" : "#ff5c8a",
+                    letterSpacing: "0.06em",
+                  }}
+                >
+                  {outcome === "won" ? "VICTORY" : "GAME OVER"}
+                </span>
+              )}
             </div>
             <div
+              data-testid="sidebar-score"
               style={{
                 fontSize: "26px",
                 fontWeight: 900,
@@ -729,12 +956,41 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                 textShadow: `0 0 12px ${accentGlow}`,
                 lineHeight: 1.1,
                 marginBottom: "8px",
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
               }}
             >
-              {formatScore(score)}
+              <span>{formatScore(score)}</span>
+              {isNewRecord && (
+                <span
+                  style={{
+                    fontSize: "9px",
+                    color: "#04060d",
+                    backgroundColor: "#ffd84d",
+                    padding: "2px 5px",
+                    borderRadius: "3px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "3px",
+                  }}
+                >
+                  <Trophy size={9} /> BEST
+                </span>
+              )}
             </div>
 
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", borderTop: "1px solid #1a2b4c", paddingTop: "8px" }}>
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: "10px 14px",
+                justifyContent: "space-between",
+                fontSize: "12px",
+                borderTop: "1px solid #1a2b4c",
+                paddingTop: "8px",
+              }}
+            >
               <div>
                 <span style={{ color: "var(--color-text-dim)", fontSize: "10px", display: "block" }}>BEST</span>
                 <span style={{ color: "#FFFFFF", fontWeight: 700 }}>{formatScore(Math.max(score, highScore))}</span>
@@ -755,6 +1011,102 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                   <span style={{ color: "#ff5c8a", fontWeight: 700 }}>{lives}</span>
                 </div>
               )}
+              {customMetrics.map((metric) => {
+                const metricColor =
+                  metric.accent === "pink"
+                    ? "#ff5c8a"
+                    : metric.accent === "yellow"
+                      ? "#ffd84d"
+                      : metric.accent === "purple"
+                        ? "#a879ff"
+                        : metric.accent === "green"
+                          ? "#4ade80"
+                          : "#4de8e8";
+                return (
+                  <div key={metric.label}>
+                    <span style={{ color: "var(--color-text-dim)", fontSize: "10px", display: "block" }}>
+                      {metric.label.toUpperCase()}
+                    </span>
+                    <span style={{ color: metricColor, fontWeight: 700 }}>{metric.value}</span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Daily Seed & Deterministic Replay Controls */}
+            <div
+              style={{
+                borderTop: "1px solid #1a2b4c",
+                marginTop: "10px",
+                paddingTop: "8px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "6px",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "10px" }}>
+                <span style={{ color: "#94a3b8" }} data-testid="active-seed-label">
+                  SEED <strong style={{ color: dailyMode ? "#4de8e8" : "#cbd5e1" }}>#{activeSeed}</strong>
+                </span>
+                {dailyMode && (
+                  <span style={{ color: "#4de8e8", fontSize: "9px", fontWeight: 700 }}>
+                    DAILY BEST: {formatScore(Math.max(score, dailyBestScore))}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: "flex", gap: "6px" }}>
+                <button
+                  type="button"
+                  onClick={handleToggleDailySeed}
+                  aria-label="Toggle Daily Seed"
+                  aria-pressed={dailyMode}
+                  style={{
+                    flex: 1,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "5px",
+                    padding: "5px 8px",
+                    fontSize: "10px",
+                    fontWeight: 800,
+                    fontFamily: "var(--font-mono)",
+                    borderRadius: "4px",
+                    cursor: "pointer",
+                    backgroundColor: dailyMode ? "rgba(77, 232, 232, 0.16)" : "#101b30",
+                    color: dailyMode ? "#4de8e8" : "#cbd5e1",
+                    border: `1px solid ${dailyMode ? "#4de8e8" : "#233860"}`,
+                  }}
+                >
+                  <Calendar size={11} />
+                  <span>{dailyMode ? "DAILY ON" : "DAILY SEED"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleReplay}
+                  disabled={!isReplaying && !savedReplay && status === "idle"}
+                  aria-label={isReplaying ? "Stop Replay" : "Watch Replay"}
+                  style={{
+                    flex: 1,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "5px",
+                    padding: "5px 8px",
+                    fontSize: "10px",
+                    fontWeight: 800,
+                    fontFamily: "var(--font-mono)",
+                    borderRadius: "4px",
+                    cursor: !isReplaying && !savedReplay && status === "idle" ? "not-allowed" : "pointer",
+                    opacity: !isReplaying && !savedReplay && status === "idle" ? 0.45 : 1,
+                    backgroundColor: isReplaying ? "rgba(255, 92, 138, 0.2)" : "#101b30",
+                    color: isReplaying ? "#ff5c8a" : "#ffd84d",
+                    border: `1px solid ${isReplaying ? "#ff5c8a" : "#233860"}`,
+                  }}
+                >
+                  {isReplaying ? <Square size={10} /> : <Film size={11} />}
+                  <span>{isReplaying ? "STOP REPLAY" : "REPLAY"}</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -934,18 +1286,29 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
             boxSizing: "border-box",
           }}
         >
-          {/* Left: Title & Live Level Pill */}
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+          {/* Left: Title, Live Level, Replay & Mobile Telemetry Pill */}
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
             <span
               style={{
                 width: "8px",
                 height: "8px",
                 borderRadius: "50%",
-                backgroundColor: "#ffd84d",
-                boxShadow: "0 0 8px #ffd84d",
+                backgroundColor: isReplaying ? "#ff5c8a" : dailyMode ? "#4de8e8" : "#ffd84d",
+                boxShadow: `0 0 8px ${isReplaying ? "#ff5c8a" : dailyMode ? "#4de8e8" : "#ffd84d"}`,
+                flexShrink: 0,
               }}
             />
-            <span style={{ fontSize: "14px", fontWeight: 900, color: "#FFFFFF", letterSpacing: "0.06em" }}>
+            <span
+              style={{
+                fontSize: "14px",
+                fontWeight: 900,
+                color: "#FFFFFF",
+                letterSpacing: "0.06em",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
               {game.name.toUpperCase()}
             </span>
             <span
@@ -955,14 +1318,70 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                 color: "#4de8e8",
                 borderLeft: "1px solid #1a2b4c",
                 paddingLeft: "8px",
+                flexShrink: 0,
               }}
             >
               LVL {level}
             </span>
+            <span
+              className="arcade-mobile-score-pill"
+              style={{
+                display: "none",
+                fontSize: "10px",
+                fontWeight: 800,
+                color: "#ffd84d",
+                borderLeft: "1px solid #1a2b4c",
+                paddingLeft: "8px",
+                flexShrink: 0,
+              }}
+            >
+              {formatScore(score)}
+              {lines !== undefined ? ` • ${lines}L` : ""}
+              {lives !== undefined ? ` • ${lives}♥` : ""}
+            </span>
+            {isReplaying && (
+              <span
+                data-testid="replay-active-badge"
+                style={{
+                  fontSize: "9px",
+                  fontWeight: 900,
+                  color: "#04060d",
+                  backgroundColor: "#ff5c8a",
+                  padding: "2px 6px",
+                  borderRadius: "3px",
+                  letterSpacing: "0.05em",
+                  flexShrink: 0,
+                }}
+              >
+                REPLAY
+              </span>
+            )}
           </div>
 
           {/* Right: Icon-Only Action Buttons with Hover Tooltips */}
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={() => setShowTouchOverride((prev) => !prev)}
+              title={showTouchOverride ? "Hide On-Screen Touch Pad" : "Show On-Screen Touch Pad"}
+              aria-label="Toggle Touch Controls"
+              className="arcade-icon-btn arcade-touch-toggle-btn"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: "34px",
+                height: "34px",
+                backgroundColor: showTouchOverride ? "#1e355c" : "#101b30",
+                color: showTouchOverride ? "#4de8e8" : "#94a3b8",
+                border: `1px solid ${showTouchOverride ? "#4de8e8" : "#233860"}`,
+                borderRadius: "6px",
+                cursor: "pointer",
+                transition: "all 0.15s ease",
+              }}
+            >
+              <Gamepad2 size={16} />
+            </button>
             <button
               onClick={handleTogglePause}
               title={isPaused ? "Resume Game (P)" : "Pause Game (P)"}
@@ -1030,7 +1449,13 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
             </button>
 
             <button
-              onClick={() => setCrtEnabled((prev) => !prev)}
+              onClick={() => {
+                setCrtEnabled((prev) => {
+                  const next = !prev;
+                  savePlayerSettings({ crtEnabled: next, scanlinesEnabled: next });
+                  return next;
+                });
+              }}
               title={crtEnabled ? "Disable CRT Scanlines" : "Enable CRT Scanlines"}
               aria-label="Toggle CRT Scanlines"
               className="arcade-icon-btn"
@@ -1075,8 +1500,9 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
           </div>
         </div>
 
-        {/* Dynamic Responsive CRT Canvas Stage (Maximized to screen size) */}
+        {/* Dynamic Responsive CRT Canvas Stage (Aspect-Preserving Logical Scale) */}
         <div
+          ref={viewportRef}
           className="arcade-canvas-viewport"
           style={{
             position: "relative",
@@ -1173,6 +1599,7 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
             <CRTOverlay
               enabled={true}
               scanlines={crtEnabled}
+              flicker={crtEnabled && !reducedMotion}
               style={{
                 width: "100%",
                 height: "100%",
@@ -1187,11 +1614,12 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                 height={700}
                 style={{
                   display: "block",
-                  width: "100%",
-                  height: "100%",
+                  width: stageSize ? `${stageSize.width}px` : "auto",
+                  height: stageSize ? `${stageSize.height}px` : "100%",
                   maxWidth: "100%",
                   maxHeight: "100%",
-                  objectFit: "fill",
+                  aspectRatio: "600 / 700",
+                  imageRendering: "pixelated",
                   backgroundColor: "#050914",
                   borderRadius: "4px",
                 }}
@@ -1200,17 +1628,17 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
           )}
         </div>
 
-        {/* MOBILE CONTROLLER BAR (Exact 75-25 screen ratio on mobile screens) */}
+        {/* MOBILE CONTROLLER BAR (Exact 75-25 screen ratio on mobile screens, or when toggled) */}
         <div
-          className="arcade-mobile-controller"
+          className={`arcade-mobile-controller ${showTouchOverride ? "force-visible" : ""}`}
           style={{
             width: "100%",
             backgroundColor: "#080e1c",
             border: "1px solid #1a2b4c",
             borderRadius: "8px",
-            padding: "26px 10px 6px 10px",
+            padding: "28px 10px 8px 10px",
             boxSizing: "border-box",
-            display: "none", // Displayed via media queries on mobile
+            display: showTouchOverride ? "flex" : "none",
             justifyContent: "space-between",
             alignItems: "center",
             touchAction: "none",
@@ -1259,12 +1687,12 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
           {/* LEFT: DIRECTIONAL CONTROLS */}
           <div style={{ position: "relative" }}>
             {controlLayout === "classic" ? (
-              /* Classic 3x3 D-Pad */
+              /* Classic 3x3 D-Pad (44px comfortable touch targets) */
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns: "repeat(3, 38px)",
-                  gridTemplateRows: "repeat(3, 38px)",
+                  gridTemplateColumns: "repeat(3, 44px)",
+                  gridTemplateRows: "repeat(3, 44px)",
                   gap: "3px",
                 }}
               >
@@ -1273,6 +1701,7 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                   onPointerDown={() => triggerAction("MOVE_UP", true)}
                   onPointerUp={() => triggerAction("MOVE_UP", false)}
                   onPointerLeave={() => triggerAction("MOVE_UP", false)}
+                  onPointerCancel={() => triggerAction("MOVE_UP", false)}
                   aria-label="Up"
                   className="virtual-dpad-btn"
                   style={{ position: "relative" }}
@@ -1286,6 +1715,7 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                   onPointerDown={() => triggerAction("MOVE_LEFT", true)}
                   onPointerUp={() => triggerAction("MOVE_LEFT", false)}
                   onPointerLeave={() => triggerAction("MOVE_LEFT", false)}
+                  onPointerCancel={() => triggerAction("MOVE_LEFT", false)}
                   aria-label="Left"
                   className="virtual-dpad-btn"
                   style={{ position: "relative" }}
@@ -1298,6 +1728,7 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                   onPointerDown={() => triggerAction("MOVE_RIGHT", true)}
                   onPointerUp={() => triggerAction("MOVE_RIGHT", false)}
                   onPointerLeave={() => triggerAction("MOVE_RIGHT", false)}
+                  onPointerCancel={() => triggerAction("MOVE_RIGHT", false)}
                   aria-label="Right"
                   className="virtual-dpad-btn"
                   style={{ position: "relative" }}
@@ -1311,6 +1742,7 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                   onPointerDown={() => triggerAction("MOVE_DOWN", true)}
                   onPointerUp={() => triggerAction("MOVE_DOWN", false)}
                   onPointerLeave={() => triggerAction("MOVE_DOWN", false)}
+                  onPointerCancel={() => triggerAction("MOVE_DOWN", false)}
                   aria-label="Down"
                   className="virtual-dpad-btn"
                   style={{ position: "relative" }}
@@ -1367,6 +1799,10 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                     triggerAction("ACTION_SECONDARY", false);
                     triggerAction("ROTATE", false);
                   }}
+                  onPointerCancel={() => {
+                    triggerAction("ACTION_SECONDARY", false);
+                    triggerAction("ROTATE", false);
+                  }}
                   className="virtual-action-btn action-b"
                   aria-label="Action B"
                   style={{ position: "relative" }}
@@ -1380,6 +1816,7 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                   onPointerDown={() => triggerAction("ACTION_PRIMARY", true)}
                   onPointerUp={() => triggerAction("ACTION_PRIMARY", false)}
                   onPointerLeave={() => triggerAction("ACTION_PRIMARY", false)}
+                  onPointerCancel={() => triggerAction("ACTION_PRIMARY", false)}
                   className="virtual-action-btn action-a"
                   aria-label="Action A"
                   style={{ position: "relative" }}
@@ -1389,12 +1826,12 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                 </button>
               </div>
             ) : (
-              /* Layout 2: 4-Button Diamond Action Cluster */
+              /* Layout 2: 4-Button Diamond Action Cluster (38px touch targets) */
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns: "repeat(3, 34px)",
-                  gridTemplateRows: "repeat(3, 34px)",
+                  gridTemplateColumns: "repeat(3, 38px)",
+                  gridTemplateRows: "repeat(3, 38px)",
                   gap: "3px",
                   alignItems: "center",
                   justifyItems: "center",
@@ -1407,6 +1844,7 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                   onPointerDown={() => triggerAction("ROTATE", true)}
                   onPointerUp={() => triggerAction("ROTATE", false)}
                   onPointerLeave={() => triggerAction("ROTATE", false)}
+                  onPointerCancel={() => triggerAction("ROTATE", false)}
                   className="virtual-action-btn-sm action-x"
                   aria-label="Rotate / X"
                   title="Rotate / Action X"
@@ -1422,6 +1860,7 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                   onPointerDown={() => triggerAction("ACTION_SECONDARY", true)}
                   onPointerUp={() => triggerAction("ACTION_SECONDARY", false)}
                   onPointerLeave={() => triggerAction("ACTION_SECONDARY", false)}
+                  onPointerCancel={() => triggerAction("ACTION_SECONDARY", false)}
                   className="virtual-action-btn-sm action-y"
                   aria-label="Hold / Y"
                   title="Secondary / Action Y"
@@ -1445,6 +1884,10 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                     triggerAction("ACTION_SECONDARY", false);
                     triggerAction("MOVE_DOWN", false);
                   }}
+                  onPointerCancel={() => {
+                    triggerAction("ACTION_SECONDARY", false);
+                    triggerAction("MOVE_DOWN", false);
+                  }}
                   className="virtual-action-btn-sm action-b"
                   aria-label="Action B"
                   title="Action B"
@@ -1460,6 +1903,7 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
                   onPointerDown={() => triggerAction("ACTION_PRIMARY", true)}
                   onPointerUp={() => triggerAction("ACTION_PRIMARY", false)}
                   onPointerLeave={() => triggerAction("ACTION_PRIMARY", false)}
+                  onPointerCancel={() => triggerAction("ACTION_PRIMARY", false)}
                   className="virtual-action-btn-sm action-a"
                   aria-label="Action A"
                   title="Primary Action A"
@@ -1647,8 +2091,8 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
         }
 
         .virtual-action-btn-sm {
-          width: 32px;
-          height: 32px;
+          width: 38px;
+          height: 38px;
           border-radius: 50%;
           display: flex;
           align-items: center;
@@ -1779,6 +2223,12 @@ export const GameShell: React.FC<GameShellProps> = ({ gameSlug, mode = "arcade" 
         /* 75-25 Mobile Ratio Optimization */
         @media (max-width: 860px) {
           .arcade-info-box {
+            display: none !important;
+          }
+          .arcade-mobile-score-pill {
+            display: inline-block !important;
+          }
+          .arcade-touch-toggle-btn {
             display: none !important;
           }
           .arcade-cockpit-stage {

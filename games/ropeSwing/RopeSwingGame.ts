@@ -2,9 +2,8 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import { Vector2 } from "../../core/math/vector";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
 import { drawGravityRunner } from "../gravityFlip/gravityRunnerSprite";
 
 interface AnchorPoint {
@@ -15,16 +14,6 @@ interface AnchorPoint {
   pulseTimer: number;
 }
 
-interface Particle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  life: number;
-  maxLife: number;
-  color: string;
-}
-
 export class RopeSwingGame implements GameInstance {
   private ctx!: GameContext;
 
@@ -32,15 +21,14 @@ export class RopeSwingGame implements GameInstance {
   private playerPos: Vector2 = new Vector2(100, 320);
   private playerVel: Vector2 = new Vector2(340, 0);
   private cameraX: number = 0;
-  private swingAngle: number = 0;
 
   // Anchor & Tether Physics
   private anchors: AnchorPoint[] = [];
   private attachedAnchor: AnchorPoint | null = null;
   private ropeLength: number = 0;
   private tetherLaserAnim: number = 0;
+  private nextAnchorId: number = 1;
 
-  private particles: Particle[] = [];
   private score: number = 0;
   private distance: number = 0;
   private chainedSwings: number = 0;
@@ -50,33 +38,9 @@ export class RopeSwingGame implements GameInstance {
   private animTime: number = 0;
   private screenShake: number = 0;
 
-  private boundPointerDown?: (e: MouseEvent | PointerEvent) => void;
-  private boundPointerUp?: (e: MouseEvent | PointerEvent) => void;
-
   public init(ctx: GameContext): void {
     this.ctx = ctx;
     this.reset();
-    this.attachPointerControls();
-  }
-
-  private attachPointerControls(): void {
-    const canvas = (this.ctx.renderer as PixelRenderer).getContext?.()?.canvas;
-    if (!canvas) return;
-
-    this.boundPointerDown = (e: MouseEvent | PointerEvent) => {
-      if (e.button === 0) {
-        this.attachNearestRope();
-      }
-    };
-
-    this.boundPointerUp = (e: MouseEvent | PointerEvent) => {
-      if (e.button === 0) {
-        this.releaseRope();
-      }
-    };
-
-    canvas.addEventListener("pointerdown", this.boundPointerDown);
-    canvas.addEventListener("pointerup", this.boundPointerUp);
   }
 
   public reset(seed?: number): void {
@@ -84,28 +48,28 @@ export class RopeSwingGame implements GameInstance {
     this.playerPos = new Vector2(100, 320);
     this.playerVel = new Vector2(360, 0);
     this.cameraX = 0;
-    this.swingAngle = 0;
     this.score = 0;
     this.distance = 0;
     this.chainedSwings = 0;
     this.attachedAnchor = null;
     this.ropeLength = 0;
+    this.nextAnchorId = 1;
 
     this.gameOver = false;
     this.isPaused = false;
     this.animTime = 0;
     this.screenShake = 0;
     this.anchors = [];
-    this.particles = [];
+    this.ctx.particles.clear();
 
-    // Spawn starting anchors with smooth pacing
+    // Spawn starting anchors deterministically
     for (let i = 0; i < 9; i++) {
       this.anchors.push({
-        id: Math.random(),
+        id: this.nextAnchorId++,
         x: 180 + i * 220,
         y: 130 + Math.sin(i * 0.8) * 50,
-        hasRing: i > 0 && Math.random() > 0.35,
-        pulseTimer: Math.random() * Math.PI * 2,
+        hasRing: i > 0 && this.ctx.random.next() > 0.35,
+        pulseTimer: this.ctx.random.next() * Math.PI * 2,
       });
     }
   }
@@ -113,7 +77,6 @@ export class RopeSwingGame implements GameInstance {
   private attachNearestRope(): void {
     if (this.gameOver || this.isPaused || this.attachedAnchor) return;
 
-    // Find nearest anchor ahead of the player within grapple range
     let bestAnchor: AnchorPoint | null = null;
     let minDist = 380;
 
@@ -132,18 +95,15 @@ export class RopeSwingGame implements GameInstance {
       this.ropeLength = Math.max(90, Math.hypot(bestAnchor.x - this.playerPos.x, bestAnchor.y - this.playerPos.y));
       this.chainedSwings++;
 
-      // Powerful Momentum Transfer Boost
       const currentSpeed = this.playerVel.magnitude();
       const boostedSpeed = Math.max(380, currentSpeed * 1.12);
       const angle = Math.atan2(this.playerPos.y - bestAnchor.y, this.playerPos.x - bestAnchor.x);
-
-      // Set tangent velocity in the forward direction
       const tangentAngle = angle + Math.PI / 2;
       this.playerVel = new Vector2(Math.cos(tangentAngle) * boostedSpeed, Math.sin(tangentAngle) * boostedSpeed);
 
       this.ctx.audio?.playRotate?.();
-      globalParticles.emitBurst(bestAnchor.x - this.cameraX, bestAnchor.y, 14, ["#00F0FF", "#38BDF8", "#FFFFFF"], 60, 180);
-      globalParticles.emitText(`SWING x${this.chainedSwings}!`, this.playerPos.x - this.cameraX, this.playerPos.y - 24, "#00F0FF", 13);
+      this.ctx.particles.emitBurst(bestAnchor.x - this.cameraX, bestAnchor.y, 14, ["#00F0FF", "#38BDF8", "#FFFFFF"], 60, 180);
+      this.ctx.particles.emitText(`SWING x${this.chainedSwings}!`, this.playerPos.x - this.cameraX, this.playerPos.y - 24, "#00F0FF", 13);
     }
   }
 
@@ -154,12 +114,11 @@ export class RopeSwingGame implements GameInstance {
     const ay = this.attachedAnchor.y;
     const angle = Math.atan2(this.playerPos.y - ay, this.playerPos.x - ax);
 
-    // Slingshot forward release impulse (More powerful fling!)
     const forwardImpulse = 140;
     const liftImpulse = -80;
     this.playerVel.x += Math.max(80, forwardImpulse);
     if (this.playerVel.y > 0 && angle > Math.PI / 2) {
-      this.playerVel.y += liftImpulse; // Upward slingshot lift
+      this.playerVel.y += liftImpulse;
     }
 
     this.attachedAnchor = null;
@@ -167,108 +126,83 @@ export class RopeSwingGame implements GameInstance {
     this.ctx.audio?.playLaser?.();
 
     const px = this.playerPos.x - this.cameraX;
-    globalParticles.emitBurst(px, this.playerPos.y, 12, ["#FEF08A", "#00F0FF", "#FFFFFF"], 50, 150);
+    this.ctx.particles.emitBurst(px, this.playerPos.y, 12, ["#FEF08A", "#00F0FF", "#FFFFFF"], 50, 150);
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
     if (this.gameOver || this.isPaused) return;
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed) this.attachNearestRope();
+    if (ptr.justReleased) this.releaseRope();
 
     this.animTime += dt;
     this.tetherLaserAnim += dt * 8;
-    if (this.screenShake > 0) this.screenShake -= dt * 3;
+    if (this.screenShake > 0) this.screenShake = Math.max(0, this.screenShake - dt * 3);
 
-    // --- Pendulum Swing Physics ---
     if (this.attachedAnchor) {
       const anchor = this.attachedAnchor;
       const toAnchor = new Vector2(anchor.x - this.playerPos.x, anchor.y - this.playerPos.y);
       const currentDist = toAnchor.magnitude();
 
-      // Strong Gravity for fast, energetic pendulum swing
       this.playerVel.y += 1250 * dt;
 
-      // Tether Tension Constraint & Angular Acceleration
       if (currentDist >= this.ropeLength - 2) {
         const norm = toAnchor.normalize();
         const radialVel = this.playerVel.dot(norm);
 
-        // Remove outward velocity
         if (radialVel < 0) {
           this.playerVel = this.playerVel.sub(norm.scale(radialVel));
         }
 
-        // Apply extra tangential slingshot acceleration so pendulum never dies down!
         const tangent = new Vector2(-norm.y, norm.x);
         const tangentialSpeed = this.playerVel.dot(tangent);
         if (tangentialSpeed > 0) {
-          this.playerVel = this.playerVel.add(tangent.scale(420 * dt)); // Constant forward swing pump!
+          this.playerVel = this.playerVel.add(tangent.scale(420 * dt));
         }
 
-        // Clamp distance to rope length
         this.playerPos = new Vector2(
           anchor.x - norm.x * this.ropeLength,
           anchor.y - norm.y * this.ropeLength
         );
       }
 
-      // Air trail particles while swinging
-      if (Math.random() < 0.4) {
-        this.particles.push({
-          x: this.playerPos.x - this.cameraX,
-          y: this.playerPos.y,
-          vx: -this.playerVel.x * 0.2 + (Math.random() - 0.5) * 30,
-          vy: -this.playerVel.y * 0.2 + (Math.random() - 0.5) * 30,
-          life: 0.35,
-          maxLife: 0.35,
-          color: "#00F0FF",
-        });
+      if (this.ctx.random.next() < 0.4) {
+        this.ctx.particles.emitBurst(this.playerPos.x - this.cameraX, this.playerPos.y, 1, ["#00F0FF", "#FFFFFF"], 15, 45);
       }
     } else {
-      // Free Flight Aerial Gravity
       this.playerVel.y += 920 * dt;
-      // Air resistance damping on Y only
       this.playerVel.x = Math.max(260, this.playerVel.x * 0.998);
 
-      if (Math.random() < 0.3) {
-        this.particles.push({
-          x: this.playerPos.x - this.cameraX,
-          y: this.playerPos.y,
-          vx: -this.playerVel.x * 0.25,
-          vy: (Math.random() - 0.5) * 20,
-          life: 0.3,
-          maxLife: 0.3,
-          color: "#FEF08A",
-        });
+      if (this.ctx.random.next() < 0.3) {
+        this.ctx.particles.emitBurst(this.playerPos.x - this.cameraX, this.playerPos.y, 1, ["#FEF08A", "#FFFFFF"], 10, 35);
       }
     }
 
-    // Integrate Position
     this.playerPos.x += this.playerVel.x * dt;
     this.playerPos.y += this.playerVel.y * dt;
 
-    // Smooth Dynamic Camera Tracking
     const targetCamX = this.playerPos.x - 160;
     this.cameraX += (targetCamX - this.cameraX) * 0.12;
 
     this.distance = Math.max(this.distance, this.playerPos.x);
     this.score = Math.floor(this.distance / 8);
 
-    // Infinite Procedural Anchor Generation (Smooth Wave Arc)
-    const maxAnchorX = Math.max(...this.anchors.map((a) => a.x));
+    const maxAnchorX = this.anchors.length > 0 ? Math.max(...this.anchors.map((a) => a.x)) : 180;
     if (maxAnchorX < this.cameraX + 900) {
-      const idx = this.anchors.length;
-      const nextX = maxAnchorX + 210 + Math.random() * 50;
+      const idx = this.nextAnchorId;
+      const nextX = maxAnchorX + 210 + this.ctx.random.next() * 50;
       const nextY = 125 + Math.sin(idx * 0.75) * 55;
       this.anchors.push({
-        id: Math.random(),
+        id: this.nextAnchorId++,
         x: nextX,
         y: nextY,
-        hasRing: Math.random() > 0.3,
-        pulseTimer: Math.random() * Math.PI * 2,
+        hasRing: this.ctx.random.next() > 0.3,
+        pulseTimer: this.ctx.random.next() * Math.PI * 2,
       });
     }
 
-    // Check Gold Energy Rings Collectibles
     for (const a of this.anchors) {
       if (a.hasRing) {
         const ringX = a.x;
@@ -276,37 +210,31 @@ export class RopeSwingGame implements GameInstance {
         if (Math.hypot(ringX - this.playerPos.x, ringY - this.playerPos.y) < 36) {
           a.hasRing = false;
           this.score += 500;
-          this.playerVel.x += 60; // Extra speed boost!
+          this.playerVel.x += 60;
           this.ctx.audio?.playCoin?.();
-          globalParticles.emitBurst(ringX - this.cameraX, ringY, 16, ["#FEF08A", "#F59E0B", "#FFFFFF"], 60, 180);
-          globalParticles.emitText("+500 RING BOOST!", ringX - this.cameraX, ringY - 20, "#FEF08A", 13);
+          this.ctx.particles.emitBurst(ringX - this.cameraX, ringY, 16, ["#FEF08A", "#F59E0B", "#FFFFFF"], 60, 180);
+          this.ctx.particles.emitText("+500 RING BOOST!", ringX - this.cameraX, ringY - 20, "#FEF08A", 13);
         }
       }
     }
 
-    // Recycle Past Anchors
     this.anchors = this.anchors.filter((a) => a.x > this.cameraX - 120);
 
-    // Update Particles
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.life -= dt;
-      if (p.life <= 0) this.particles.splice(i, 1);
-    }
-
-    // Abyss Fall Death Check
     if (this.playerPos.y > 690) {
       this.gameOver = true;
       this.screenShake = 0.8;
-      this.ctx.session.setStatus("game-over");
+      this.ctx.session.endSession("lost");
       this.ctx.audio?.playExplosion?.();
-      globalParticles.emitBurst(this.playerPos.x - this.cameraX, 680, 40, ["#EF4444", "#F59E0B", "#FFFFFF"], 120, 360);
+      this.ctx.particles.emitBurst(this.playerPos.x - this.cameraX, 680, 40, ["#EF4444", "#F59E0B", "#FFFFFF"], 120, 360);
     }
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
+    if (this.isPaused) return;
+    if (this.gameOver && isPressed && (action === "RESTART" || action === "ACTION_PRIMARY" || action === "CONFIRM")) {
+      this.reset();
+      return;
+    }
     if (action === "ACTION_PRIMARY" || action === "MOVE_UP" || action === "CONFIRM") {
       if (isPressed) {
         this.attachNearestRope();
@@ -319,16 +247,16 @@ export class RopeSwingGame implements GameInstance {
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {
-    if (this.boundPointerDown || this.boundPointerUp) {
-      const canvas = (this.ctx.renderer as PixelRenderer).getContext?.()?.canvas;
-      if (this.boundPointerDown) canvas?.removeEventListener("pointerdown", this.boundPointerDown);
-      if (this.boundPointerUp) canvas?.removeEventListener("pointerup", this.boundPointerUp);
-    }
-  }
+  public destroy(): void { this.ctx.particles.clear(); }
 
   public getScore(): number { return this.score; }
   public getLevel(): number { return Math.floor(this.distance / 1500) + 1; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "DIST", value: `${Math.floor(this.distance / 10)}M`, accent: "yellow" },
+      { label: "SWINGS", value: this.chainedSwings, accent: "cyan" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -338,8 +266,8 @@ export class RopeSwingGame implements GameInstance {
 
     pr.save();
     if (this.screenShake > 0) {
-      const sx = (Math.random() - 0.5) * this.screenShake * 12;
-      const sy = (Math.random() - 0.5) * this.screenShake * 12;
+      const sx = Math.sin(this.animTime * 47) * this.screenShake * 6;
+      const sy = Math.cos(this.animTime * 59) * this.screenShake * 6;
       pr.translate(sx, sy);
     }
 
@@ -420,10 +348,7 @@ export class RopeSwingGame implements GameInstance {
     }
 
     // 4. Particles
-    for (const p of this.particles) {
-      const alpha = p.life / p.maxLife;
-      pr.drawCircle(p.x, p.y, 3 * alpha, p.color, true);
-    }
+    this.ctx.particles.render(pr);
 
     // 5. Render Pixel Runner Character (Matching Gravity Flip Reference)
     const px = this.playerPos.x - this.cameraX;
@@ -438,9 +363,6 @@ export class RopeSwingGame implements GameInstance {
       false, // Airborne swinging pose
       2.4
     );
-
-    // Particle Bursts
-    globalParticles.render(pr);
 
     pr.restore();
 

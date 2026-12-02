@@ -12,6 +12,8 @@ export interface PlayerStats {
   gamesPlayed: number;
   totalPlayTimeSeconds: number;
   highScores: Record<string, number>;
+  winsByGame?: Record<string, number>;
+  bestDailyScores?: Record<string, Record<string, number>>;
   cartridgesUnlocked: string[];
   favorites: string[];
   lastPlayed?: {

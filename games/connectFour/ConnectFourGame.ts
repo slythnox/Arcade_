@@ -2,8 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { GameAction, HudMetric } from "../../core/types/game";
 
 interface DroppingDisc {
   col: number;
@@ -32,64 +31,11 @@ export class ConnectFourGame implements GameInstance {
   private animTime: number = 0;
 
   private dropping: DroppingDisc | null = null;
-  private boundPointerDown?: (e: MouseEvent | PointerEvent) => void;
-  private boundPointerMove?: (e: MouseEvent | PointerEvent) => void;
+  private aiDelayTimer: number = 0;
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
     this.reset();
-    this.attachPointerControls();
-  }
-
-  private attachPointerControls(): void {
-    const getBoardCoords = (e: MouseEvent | PointerEvent) => {
-      const target = e.target as HTMLElement;
-      if (target && target.tagName === "CANVAS") {
-        const rect = target.getBoundingClientRect();
-        const scaleX = 600 / rect.width;
-        const scaleY = 700 / rect.height;
-        const clickX = (e.clientX - rect.left) * scaleX;
-        const clickY = (e.clientY - rect.top) * scaleY;
-
-        const cellSize = 76;
-        const boardWidth = this.cols * cellSize;
-        const offX = Math.floor((600 - boardWidth) / 2);
-        const offY = 145;
-
-        if (clickX >= offX && clickX <= offX + boardWidth) {
-          const col = Math.floor((clickX - offX) / cellSize);
-          return { col: Math.max(0, Math.min(this.cols - 1, col)), clickY };
-        }
-      }
-      return null;
-    };
-
-    this.boundPointerMove = (e: MouseEvent | PointerEvent) => {
-      if (this.winner !== null || this.turn !== "player" || this.dropping !== null) return;
-      const coords = getBoardCoords(e);
-      if (coords !== null) {
-        this.hoverCol = coords.col;
-      }
-    };
-
-    this.boundPointerDown = (e: MouseEvent | PointerEvent) => {
-      if (this.winner !== null) {
-        this.reset();
-        return;
-      }
-      if (this.turn !== "player" || this.dropping !== null) return;
-
-      const coords = getBoardCoords(e);
-      if (coords !== null) {
-        this.hoverCol = coords.col;
-        this.dropPlayerPiece(coords.col);
-      }
-    };
-
-    if (typeof window !== "undefined") {
-      window.addEventListener("pointerdown", this.boundPointerDown);
-      window.addEventListener("pointermove", this.boundPointerMove);
-    }
   }
 
   public reset(seed?: number): void {
@@ -100,8 +46,10 @@ export class ConnectFourGame implements GameInstance {
     this.winner = null;
     this.winCells = [];
     this.dropping = null;
+    this.aiDelayTimer = 0;
     this.isPaused = false;
     this.animTime = 0;
+    this.ctx.particles.clear();
   }
 
   private getLowestEmptyRow(col: number): number {
@@ -228,7 +176,7 @@ export class ConnectFourGame implements GameInstance {
         if (s > bestScore) {
           bestScore = s;
           bestCol = c;
-        } else if (s === bestScore && Math.random() < 0.5) {
+        } else if (s === bestScore && this.ctx.random.next() < 0.5) {
           bestCol = c;
         }
       }
@@ -305,9 +253,38 @@ export class ConnectFourGame implements GameInstance {
   }
 
   public update(dt: number): void {
+    this.ctx.particles.update(dt);
     if (this.isPaused) return;
-    globalParticles.update(dt);
     this.animTime += dt;
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.isInside) {
+      const cellSize = 76;
+      const boardWidth = this.cols * cellSize;
+      const offX = Math.floor((600 - boardWidth) / 2);
+      if (ptr.justPressed) {
+        if (this.winner !== null) {
+          this.reset();
+          return;
+        }
+        if (this.turn === "player" && this.dropping === null && ptr.x >= offX && ptr.x <= offX + boardWidth) {
+          const col = Math.max(0, Math.min(this.cols - 1, Math.floor((ptr.x - offX) / cellSize)));
+          this.hoverCol = col;
+          this.dropPlayerPiece(col);
+        }
+      } else if (this.winner === null && this.turn === "player" && this.dropping === null) {
+        if (ptr.x >= offX && ptr.x <= offX + boardWidth) {
+          this.hoverCol = Math.max(0, Math.min(this.cols - 1, Math.floor((ptr.x - offX) / cellSize)));
+        }
+      }
+    }
+
+    if (this.turn === "ai" && !this.dropping && this.winner === null) {
+      this.aiDelayTimer -= dt;
+      if (this.aiDelayTimer <= 0) {
+        this.triggerAIMove();
+      }
+    }
 
     if (this.dropping) {
       this.dropping.velocity += 1900 * dt;
@@ -330,10 +307,9 @@ export class ConnectFourGame implements GameInstance {
 
           const cellSize = 76;
           const offX = Math.floor((600 - this.cols * cellSize) / 2);
-          const offY = 145;
           const dropPx = offX + this.dropping.col * cellSize + cellSize / 2;
           const dropPy = this.dropping.toY;
-          globalParticles.emitBurst(dropPx, dropPy, 12, [this.dropping.player === 1 ? "#F43F5E" : "#FBBF24", "#FFFFFF"], 40, 140);
+          this.ctx.particles.emitBurst(dropPx, dropPy, 12, [this.dropping.player === 1 ? "#F43F5E" : "#FBBF24", "#FFFFFF"], 40, 140);
 
           const win = this.checkWinFull(this.dropping.player);
           if (win) {
@@ -343,15 +319,16 @@ export class ConnectFourGame implements GameInstance {
               this.score += 2500;
               this.p1Wins++;
               this.ctx.audio?.playVictory?.();
-              globalParticles.emitBurst(300, 350, 50, ["#F43F5E", "#38BDF8", "#FFFFFF"], 90, 280);
-              globalParticles.emitText("CONNECT 4! PLAYER WINS!", 300, 110, "#F43F5E", 22);
+              this.ctx.particles.emitBurst(300, 350, 50, ["#F43F5E", "#38BDF8", "#FFFFFF"], 90, 280);
+              this.ctx.particles.emitText("CONNECT 4! PLAYER WINS!", 300, 110, "#F43F5E", 22);
+              this.ctx.session.endSession("won");
             } else {
               this.aiWins++;
               this.ctx.audio?.playExplosion?.();
-              globalParticles.emitBurst(300, 350, 50, ["#FBBF24", "#EF4444", "#FFFFFF"], 90, 280);
-              globalParticles.emitText("AI WINS!", 300, 110, "#FBBF24", 22);
+              this.ctx.particles.emitBurst(300, 350, 50, ["#FBBF24", "#EF4444", "#FFFFFF"], 90, 280);
+              this.ctx.particles.emitText("AI WINS!", 300, 110, "#FBBF24", 22);
+              this.ctx.session.endSession("lost");
             }
-            this.ctx.session.setStatus("ready");
           } else {
             let full = true;
             for (let c = 0; c < this.cols; c++) {
@@ -359,10 +336,10 @@ export class ConnectFourGame implements GameInstance {
             }
             if (full) {
               this.winner = "draw";
-              this.ctx.session.setStatus("ready");
+              this.ctx.session.endSession("lost");
             } else if (this.dropping.player === 1) {
               this.turn = "ai";
-              setTimeout(() => this.triggerAIMove(), 280);
+              this.aiDelayTimer = 0.28;
             } else {
               this.turn = "player";
             }
@@ -376,7 +353,7 @@ export class ConnectFourGame implements GameInstance {
   public handleInput(action: GameAction, isPressed: boolean): void {
     if (!isPressed || this.isPaused) return;
 
-    if (action === "RESTART" && this.winner !== null) {
+    if (action === "RESTART" || (this.winner !== null && (action === "ACTION_PRIMARY" || action === "CONFIRM"))) {
       this.reset();
       return;
     }
@@ -396,15 +373,16 @@ export class ConnectFourGame implements GameInstance {
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {
-    if (typeof window !== "undefined") {
-      if (this.boundPointerDown) window.removeEventListener("pointerdown", this.boundPointerDown);
-      if (this.boundPointerMove) window.removeEventListener("pointermove", this.boundPointerMove);
-    }
-  }
+  public destroy(): void { this.ctx.particles.clear(); }
 
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.p1Wins + 1; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "WINS", value: `${this.p1Wins}-${this.aiWins}`, accent: "cyan" },
+      { label: "TURN", value: this.turn.toUpperCase(), accent: "yellow" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -658,7 +636,7 @@ export class ConnectFourGame implements GameInstance {
     }
 
     // 8. Particle Sparks
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // 9. Sub-Board Turn Indicator & Controls HUD
     const statusColor = this.turn === "player" ? "#F43F5E" : "#FBBF24";

@@ -53,6 +53,16 @@ export type GameStatus =
   | "game-over"
   | "destroyed";
 
+export type SessionOutcome = "none" | "won" | "lost" | "ended";
+
+export type ControlScheme = "dpad-action" | "dual-pad" | "direct-pointer" | "one-button";
+
+export interface HudMetric {
+  label: string;
+  value: string | number;
+  accent?: "yellow" | "cyan" | "pink" | "purple" | "green";
+}
+
 export type GameAction =
   | "MOVE_LEFT"
   | "MOVE_RIGHT"

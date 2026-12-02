@@ -4,7 +4,7 @@ import { FIXED_DT, MAX_FRAME_DELTA } from "../../core/constants/timing";
 
 describe("GameLoop", () => {
   beforeEach(() => {
-    vi.stubGlobal("requestAnimationFrame", vi.fn((cb) => 123));
+    vi.stubGlobal("requestAnimationFrame", vi.fn((_cb) => 123));
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
   });
 
@@ -79,5 +79,30 @@ describe("GameLoop", () => {
     const expectedUpdates = Math.floor(MAX_FRAME_DELTA / FIXED_DT);
     expect(updates).toBe(expectedUpdates);
     expect(dtPassed).toBe(FIXED_DT);
+  });
+
+  it("passes sub-step alpha to render and supports deterministic stepTicks()", () => {
+    const alphas: number[] = [];
+    let updates = 0;
+    const loop = new GameLoop(
+      () => updates++,
+      (alpha) => alphas.push(alpha)
+    );
+
+    loop.stepTicks(5, true);
+    expect(updates).toBe(5);
+    expect(alphas).toEqual([0]);
+
+    let time = 0;
+    vi.stubGlobal("performance", { now: () => time });
+    loop.start();
+    const rafCb = vi.mocked(requestAnimationFrame).mock.calls[0][0];
+
+    // Half a fixed tick (FIXED_DT * 0.5 seconds = ~8.33ms) -> 0 updates, alpha ~ 0.5
+    time += (FIXED_DT * 1000) / 2;
+    rafCb(time);
+    expect(updates).toBe(5);
+    expect(alphas[alphas.length - 1]).toBeCloseTo(0.5, 4);
+    expect(loop.getAlpha()).toBeCloseTo(0.5, 4);
   });
 });

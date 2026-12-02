@@ -2,9 +2,8 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import { Vector2 } from "../../core/math/vector";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
 
 interface Ball {
   pos: Vector2;
@@ -46,8 +45,14 @@ export class PoolSimulatorGame implements GameInstance {
   private isAiming: boolean = true;
   private score: number = 0;
   private level: number = 1;
+  private readonly maxLevels = 3;
+  private isWon: boolean = false;
   private isPaused: boolean = false;
   private animTime: number = 0;
+  private cachedCtx: CanvasRenderingContext2D | null = null;
+  private cachedBgGrad: CanvasGradient | null = null;
+  private cachedWoodGrad: CanvasGradient | null = null;
+  private cachedFeltGrad: CanvasGradient | null = null;
 
   // Table Geometry
   private tableOuterX = 36;
@@ -64,81 +69,20 @@ export class PoolSimulatorGame implements GameInstance {
 
   private isDragging: boolean = false;
   private dragStart: Vector2 = Vector2.zero();
-  private boundPointerDown?: (e: MouseEvent | PointerEvent) => void;
-  private boundPointerMove?: (e: MouseEvent | PointerEvent) => void;
-  private boundPointerUp?: (e: MouseEvent | PointerEvent) => void;
+  private scratchTimer: number = 0;
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
     this.reset();
-    this.attachPointerControls();
-  }
-
-  private attachPointerControls(): void {
-    const getCanvasPos = (e: MouseEvent | PointerEvent) => {
-      const target = e.target as HTMLElement;
-      if (target && target.tagName === "CANVAS") {
-        const rect = target.getBoundingClientRect();
-        const scaleX = 600 / rect.width;
-        const scaleY = 700 / rect.height;
-        return new Vector2((e.clientX - rect.left) * scaleX, (e.clientY - rect.top) * scaleY);
-      }
-      return null;
-    };
-
-    this.boundPointerDown = (e: MouseEvent | PointerEvent) => {
-      if (!this.isAiming || this.isPaused) return;
-      const mousePos = getCanvasPos(e);
-      if (mousePos) {
-        this.isDragging = true;
-        this.dragStart = mousePos;
-        const cueBall = this.balls.find((b) => b.isCue && !b.potted);
-        if (cueBall) {
-          const delta = mousePos.sub(cueBall.pos);
-          this.cueAngle = Math.atan2(delta.y, delta.x);
-        }
-      }
-    };
-
-    this.boundPointerMove = (e: MouseEvent | PointerEvent) => {
-      if (!this.isAiming || this.isPaused) return;
-      const mousePos = getCanvasPos(e);
-      if (mousePos) {
-        const cueBall = this.balls.find((b) => b.isCue && !b.potted);
-        if (cueBall) {
-          if (!this.isDragging) {
-            const delta = mousePos.sub(cueBall.pos);
-            this.cueAngle = Math.atan2(delta.y, delta.x);
-          } else {
-            const dragDist = mousePos.distance(this.dragStart);
-            this.power = Math.min(this.maxPower, dragDist * 6.5);
-          }
-        }
-      }
-    };
-
-    this.boundPointerUp = () => {
-      if (this.isDragging && this.isAiming) {
-        this.isDragging = false;
-        if (this.power > 80) {
-          this.shootCueBall();
-        } else {
-          this.power = 0;
-        }
-      }
-    };
-
-    if (typeof window !== "undefined") {
-      window.addEventListener("pointerdown", this.boundPointerDown);
-      window.addEventListener("pointermove", this.boundPointerMove);
-      window.addEventListener("pointerup", this.boundPointerUp);
-    }
   }
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
     this.score = 0;
     this.level = 1;
+    this.isWon = false;
+    this.scratchTimer = 0;
+    this.ctx.particles.clear();
     this.initTable();
   }
 
@@ -217,17 +161,58 @@ export class PoolSimulatorGame implements GameInstance {
       this.isDragging = false;
       this.ctx.audio?.playRotate?.();
 
-      globalParticles.emitBurst(cueBall.pos.x, cueBall.pos.y, 14, ["#67E8F9", "#FFFFFF"], 40, 160);
+      this.ctx.particles.emitBurst(cueBall.pos.x, cueBall.pos.y, 14, ["#67E8F9", "#FFFFFF"], 40, 160);
     }
   }
 
   public update(dt: number): void {
+    this.ctx.particles.update(dt);
     if (this.isPaused) return;
-    globalParticles.update(dt);
     this.animTime += dt;
 
-    let allStationary = true;
-    const friction = 0.985;
+    // Deterministic cue-ball scratch respawn
+    if (this.scratchTimer > 0) {
+      this.scratchTimer -= dt;
+      if (this.scratchTimer <= 0) {
+        const cueBall = this.balls.find((b) => b.isCue);
+        if (cueBall) {
+          cueBall.potted = false;
+          cueBall.pos.set(this.tableX + this.tableW * 0.28, this.tableY + this.tableH / 2);
+          cueBall.vel = Vector2.zero();
+        }
+      }
+    }
+
+    // Unified InputManager pointer aiming & drag-to-shoot
+    const ptr = this.ctx.input.getPointer();
+    if (this.isAiming && ptr.isInside) {
+      const mousePos = new Vector2(ptr.x, ptr.y);
+      const cueBall = this.balls.find((b) => b.isCue && !b.potted);
+      if (ptr.justPressed) {
+        this.isDragging = true;
+        this.dragStart = mousePos;
+        if (cueBall) {
+          const delta = mousePos.sub(cueBall.pos);
+          this.cueAngle = Math.atan2(delta.y, delta.x);
+        }
+      } else if (ptr.isDown && this.isDragging) {
+        const dragDist = mousePos.distance(this.dragStart);
+        this.power = Math.min(this.maxPower, dragDist * 6.5);
+      } else if (ptr.justReleased && this.isDragging) {
+        this.isDragging = false;
+        if (this.power > 80) {
+          this.shootCueBall();
+        } else {
+          this.power = 0;
+        }
+      } else if (!this.isDragging && cueBall) {
+        const delta = mousePos.sub(cueBall.pos);
+        this.cueAngle = Math.atan2(delta.y, delta.x);
+      }
+    }
+
+    let allStationary = this.scratchTimer <= 0;
+    const friction = Math.pow(0.985, dt * 60);
 
     // Power pulse if not dragging with mouse
     if (this.isAiming && !this.isDragging) {
@@ -285,19 +270,14 @@ export class PoolSimulatorGame implements GameInstance {
             if (ball.isCue) {
               this.score = Math.max(0, this.score - 100);
               this.ctx.audio?.playExplosion?.();
-              globalParticles.emitBurst(p.pos.x, p.pos.y, 20, ["#FFFFFF", "#EF4444"], 60, 200);
-              globalParticles.emitText("SCRATCH FOUL!", p.pos.x, p.pos.y - 20, "#EF4444", 16);
-
-              setTimeout(() => {
-                ball.potted = false;
-                ball.pos.set(this.tableX + this.tableW * 0.28, this.tableY + this.tableH / 2);
-                ball.vel = Vector2.zero();
-              }, 500);
+              this.ctx.particles.emitBurst(p.pos.x, p.pos.y, 20, ["#FFFFFF", "#EF4444"], 60, 200);
+              this.ctx.particles.emitText("SCRATCH FOUL!", p.pos.x, p.pos.y - 20, "#EF4444", 16);
+              this.scratchTimer = 0.5;
             } else {
               this.score += ball.points * this.level;
               this.ctx.audio?.playCoin?.();
-              globalParticles.emitBurst(p.pos.x, p.pos.y, 22, [ball.color, "#FFFFFF", "#FBBF24"], 60, 220);
-              globalParticles.emitText(`+${ball.points * this.level} POTTED #${ball.number}!`, p.pos.x, p.pos.y - 20, ball.color, 15);
+              this.ctx.particles.emitBurst(p.pos.x, p.pos.y, 22, [ball.color, "#FFFFFF", "#FBBF24"], 60, 220);
+              this.ctx.particles.emitText(`+${ball.points * this.level} POTTED #${ball.number}!`, p.pos.x, p.pos.y - 20, ball.color, 15);
             }
           }
         }
@@ -334,7 +314,7 @@ export class PoolSimulatorGame implements GameInstance {
 
             if (sepVel > 60) {
               this.ctx.audio?.playHit?.();
-              globalParticles.emitBurst((b1.pos.x + b2.pos.x) / 2, (b1.pos.y + b2.pos.y) / 2, 4, ["#FFFFFF"], 20, 80);
+              this.ctx.particles.emitBurst((b1.pos.x + b2.pos.x) / 2, (b1.pos.y + b2.pos.y) / 2, 4, ["#FFFFFF"], 20, 80);
             }
           }
         }
@@ -348,13 +328,19 @@ export class PoolSimulatorGame implements GameInstance {
       this.powerDir = 1;
 
       const remainingBalls = this.balls.filter((b) => !b.isCue && !b.potted).length;
-      if (remainingBalls === 0) {
+      if (remainingBalls === 0 && !this.isWon) {
         this.score += 5000 * this.level;
-        this.level++;
         this.ctx.audio?.playVictory?.();
-        globalParticles.emitBurst(300, 350, 60, ["#FBBF24", "#34D399", "#38BDF8", "#FFFFFF"], 100, 320);
-        globalParticles.emitText("TABLE CLEARED! LEVEL UP!", 300, 160, "#FBBF24", 24);
-        this.initTable();
+        this.ctx.particles.emitBurst(300, 350, 60, ["#FBBF24", "#34D399", "#38BDF8", "#FFFFFF"], 100, 320);
+        if (this.level >= this.maxLevels) {
+          this.isWon = true;
+          this.ctx.particles.emitText("TOURNAMENT CHAMPION!", 300, 160, "#FBBF24", 24);
+          this.ctx.session.endSession("won");
+        } else {
+          this.level++;
+          this.ctx.particles.emitText("TABLE CLEARED! NEXT RACK!", 300, 160, "#FBBF24", 24);
+          this.initTable();
+        }
       }
     }
   }
@@ -373,18 +359,28 @@ export class PoolSimulatorGame implements GameInstance {
     }
   }
 
-  public pause(): void { this.isPaused = true; }
+  public pause(): void {
+    this.isPaused = true;
+    this.isDragging = false;
+  }
   public resume(): void { this.isPaused = false; }
   public destroy(): void {
-    if (typeof window !== "undefined") {
-      if (this.boundPointerDown) window.removeEventListener("pointerdown", this.boundPointerDown);
-      if (this.boundPointerMove) window.removeEventListener("pointermove", this.boundPointerMove);
-      if (this.boundPointerUp) window.removeEventListener("pointerup", this.boundPointerUp);
-    }
+    this.ctx.particles.clear();
+    this.cachedCtx = null;
+    this.cachedBgGrad = null;
+    this.cachedWoodGrad = null;
+    this.cachedFeltGrad = null;
   }
 
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
+  public getTelemetry(): HudMetric[] {
+    const remaining = this.balls.filter((b) => !b.isCue && !b.potted).length;
+    return [
+      { label: "RACK", value: this.level, accent: "cyan" },
+      { label: "LEFT", value: remaining, accent: "yellow" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -392,13 +388,42 @@ export class PoolSimulatorGame implements GameInstance {
     const w = renderer.getWidth();
     const h = renderer.getHeight();
 
-    // 1. Dark Lounge Floor Background
+    // 1. Dark Lounge Floor Background (Cached Gradients)
     if (ctx2d) {
-      const bgGrad = ctx2d.createLinearGradient(0, 0, w, h);
-      bgGrad.addColorStop(0, "#080C14");
-      bgGrad.addColorStop(0.5, "#0F172A");
-      bgGrad.addColorStop(1, "#05080E");
-      ctx2d.fillStyle = bgGrad;
+      if (this.cachedCtx !== ctx2d) {
+        this.cachedCtx = ctx2d;
+        const bgGrad = ctx2d.createLinearGradient(0, 0, w, h);
+        bgGrad.addColorStop(0, "#080C14");
+        bgGrad.addColorStop(0.5, "#0F172A");
+        bgGrad.addColorStop(1, "#05080E");
+        this.cachedBgGrad = bgGrad;
+
+        const woodGrad = ctx2d.createLinearGradient(
+          this.tableOuterX,
+          this.tableOuterY,
+          this.tableOuterX + this.tableOuterW,
+          this.tableOuterY + this.tableOuterH
+        );
+        woodGrad.addColorStop(0, "#451A03");
+        woodGrad.addColorStop(0.3, "#78350F");
+        woodGrad.addColorStop(0.7, "#92400E");
+        woodGrad.addColorStop(1, "#451A03");
+        this.cachedWoodGrad = woodGrad;
+
+        const feltGrad = ctx2d.createRadialGradient(
+          this.tableX + this.tableW / 2,
+          this.tableY + this.tableH / 2,
+          40,
+          this.tableX + this.tableW / 2,
+          this.tableY + this.tableH / 2,
+          280
+        );
+        feltGrad.addColorStop(0, "#10B981");
+        feltGrad.addColorStop(0.7, "#059669");
+        feltGrad.addColorStop(1, "#047857");
+        this.cachedFeltGrad = feltGrad;
+      }
+      ctx2d.fillStyle = this.cachedBgGrad!;
       ctx2d.fillRect(0, 0, w, h);
     } else {
       pr.clear("#080C14");
@@ -423,17 +448,7 @@ export class PoolSimulatorGame implements GameInstance {
       ctx2d.shadowOffsetY = 12;
 
       // Cherry wood gradient
-      const woodGrad = ctx2d.createLinearGradient(
-        this.tableOuterX,
-        this.tableOuterY,
-        this.tableOuterX + this.tableOuterW,
-        this.tableOuterY + this.tableOuterH
-      );
-      woodGrad.addColorStop(0, "#451A03");
-      woodGrad.addColorStop(0.3, "#78350F");
-      woodGrad.addColorStop(0.7, "#92400E");
-      woodGrad.addColorStop(1, "#451A03");
-      ctx2d.fillStyle = woodGrad;
+      ctx2d.fillStyle = this.cachedWoodGrad!;
 
       ctx2d.beginPath();
       ctx2d.roundRect(this.tableOuterX, this.tableOuterY, this.tableOuterW, this.tableOuterH, 20);
@@ -474,18 +489,7 @@ export class PoolSimulatorGame implements GameInstance {
       ctx2d.fill();
 
       // Professional Tournament Emerald Baize Felt
-      const feltGrad = ctx2d.createRadialGradient(
-        this.tableX + this.tableW / 2,
-        this.tableY + this.tableH / 2,
-        40,
-        this.tableX + this.tableW / 2,
-        this.tableY + this.tableH / 2,
-        280
-      );
-      feltGrad.addColorStop(0, "#10B981");
-      feltGrad.addColorStop(0.7, "#059669");
-      feltGrad.addColorStop(1, "#047857");
-      ctx2d.fillStyle = feltGrad;
+      ctx2d.fillStyle = this.cachedFeltGrad!;
 
       ctx2d.beginPath();
       ctx2d.roundRect(this.tableX, this.tableY, this.tableW, this.tableH, 6);
@@ -681,7 +685,7 @@ export class PoolSimulatorGame implements GameInstance {
     }
 
     // 7. Particle Bursts
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // 8. Power Meter HUD (Right Rail)
     const meterX = w - 24;

@@ -1,7 +1,7 @@
 import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import { PixelRenderer } from "../../engine/rendering/PixelRenderer";
 
 const TILE_SIZE = 32;
@@ -175,10 +175,20 @@ export class PixelQuestGame implements GameInstance {
   }
 
   public reset(seed?: number): void {
+    if (seed !== undefined) this.ctx.random.reset(seed);
     this.currentLevel = 0;
     this.score = 0;
+    this.coinsCollected = 0;
     this.lives = 3;
+    this.powerState = "small";
+    this.player.h = 28;
+    this.powerups = [];
+    this.fireballs = [];
+    this.inputX = 0;
+    this.timeAlive = 0;
+    this.lastJumpPressTime = -1;
     this.state = "playing";
+    this.ctx.particles.clear();
     this.loadLevel(this.currentLevel);
   }
 
@@ -186,6 +196,7 @@ export class PixelQuestGame implements GameInstance {
     if (index >= LEVELS.length) {
       this.state = "victory";
       this.score += 1000;
+      this.ctx.session.endSession("won");
       return;
     }
     this.map = [...LEVELS[index]];
@@ -442,9 +453,7 @@ export class PixelQuestGame implements GameInstance {
       this.currentLevel++;
       this.state = "level_transition";
       this.transitionTimer = 2.0;
-      this.ctx.audio.playTone(400, "sine", 0.1);
-      setTimeout(() => this.ctx.audio?.playTone?.(600, "sine", 0.1), 100);
-      setTimeout(() => this.ctx.audio?.playTone?.(800, "sine", 0.2), 200);
+      this.ctx.audio.playVictory();
       this.loadLevel(this.currentLevel);
       return;
     }
@@ -484,6 +493,7 @@ export class PixelQuestGame implements GameInstance {
     this.ctx.audio.playTone(200, "sawtooth", 0.3);
     if (this.lives <= 0) {
       this.state = "gameover";
+      this.ctx.session.endSession("lost");
     } else {
       this.loadLevel(this.currentLevel);
     }
@@ -830,9 +840,6 @@ export class PixelQuestGame implements GameInstance {
     } else if (action === "ACTION_PRIMARY" || action === "MOVE_UP") {
       if (isPressed) {
         this.lastJumpPressTime = this.timeAlive;
-        if (this.powerState === "fire") {
-          this.shootFireball();
-        }
       }
     } else if (action === "ACTION_SECONDARY" && isPressed) {
       if (this.powerState === "fire") {
@@ -845,6 +852,7 @@ export class PixelQuestGame implements GameInstance {
     if (this.state === "playing") {
       this.state = "paused";
     }
+    this.inputX = 0;
   }
 
   public resume(): void {
@@ -854,7 +862,7 @@ export class PixelQuestGame implements GameInstance {
   }
 
   public destroy(): void {
-    // Cleanup if needed
+    this.ctx.particles.clear();
   }
 
   public getScore(): number {
@@ -864,8 +872,16 @@ export class PixelQuestGame implements GameInstance {
   public getLevel(): number {
     return this.currentLevel + 1;
   }
-  
+
   public getLives(): number {
     return this.lives;
+  }
+
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "WORLD", value: `1-${this.currentLevel + 1}`, accent: "cyan" },
+      { label: "COINS", value: this.coinsCollected, accent: "yellow" },
+      { label: "LIVES", value: this.lives },
+    ];
   }
 }

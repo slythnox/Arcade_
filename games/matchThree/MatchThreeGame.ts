@@ -2,34 +2,39 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import type { GridCoord } from "../../core/types/geometry";
 
-interface Particle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  life: number;
-  color: string;
+type GemSpecial = "none" | "line_h" | "line_v" | "bomb";
+
+interface GemCell {
+  kind: number; // -1 = empty
+  special: GemSpecial;
 }
 
 export class MatchThreeGame implements GameInstance {
   private ctx!: GameContext;
-  private readonly cols: number = 8;
-  private readonly rows: number = 8;
-  private grid: number[][] = [];
-  private readonly gemColors: string[] = ["#FF3366", "#22C55E", "#00F0FF", "#FFB703", "#A855F7"];
+  private readonly cols = 8;
+  private readonly rows = 8;
+  private readonly gemColors = ["#FF3366", "#22C55E", "#00F0FF", "#FFB703", "#A855F7"];
+  private readonly stageGoals = [3000, 7500, 14000];
+
+  private grid: GemCell[][] = [];
   private cursor: GridCoord = { col: 3, row: 3 };
   private selectedCell: GridCoord | null = null;
-  private score: number = 0;
-  private movesRemaining: number = 25;
-  private targetScore: number = 5000;
-  private combo: number = 0;
-  private gameOver: boolean = false;
-  private isWon: boolean = false;
-  private isPaused: boolean = false;
-  private particles: Particle[] = [];
+  private dragStartCell: GridCoord | null = null;
+
+  private level = 1;
+  private readonly maxLevels = 3;
+  private score = 0;
+  private movesRemaining = 25;
+  private combo = 0;
+  private stageClearTimer = 0;
+
+  private gameOver = false;
+  private isWon = false;
+  private campaignWon = false;
+  private isPaused = false;
   private animTime = 0;
 
   public init(ctx: GameContext): void {
@@ -39,89 +44,106 @@ export class MatchThreeGame implements GameInstance {
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
+    this.ctx.particles.clear();
     this.cursor = { col: 3, row: 3 };
     this.selectedCell = null;
+    this.dragStartCell = null;
+    this.level = 1;
     this.score = 0;
     this.movesRemaining = 25;
     this.combo = 0;
+    this.stageClearTimer = 0;
     this.gameOver = false;
     this.isWon = false;
+    this.campaignWon = false;
     this.isPaused = false;
-    this.particles = [];
     this.initBoard();
+  }
+
+  private randomKind(): number {
+    return Math.floor(this.ctx.random.next() * this.gemColors.length);
   }
 
   private initBoard(): void {
     do {
       this.grid = Array.from({ length: this.rows }, () =>
-        Array.from({ length: this.cols }, () => Math.floor(this.ctx.random.next() * this.gemColors.length))
+        Array.from({ length: this.cols }, () => ({ kind: this.randomKind(), special: "none" as GemSpecial }))
       );
-    } while (this.findMatches().length > 0);
+    } while (this.findMatchRuns().length > 0 || !this.hasValidMove());
   }
 
-  private addParticles(x: number, y: number, color: string, count = 8): void {
-    for (let i = 0; i < count; i++) {
-      const ang = this.ctx.random.next() * Math.PI * 2;
-      const spd = 40 + this.ctx.random.next() * 110;
-      this.particles.push({
-        x,
-        y,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        life: 0.45,
-        color,
-      });
-    }
-  }
+  private findMatchRuns(): { cells: GridCoord[]; len: number; horiz: boolean }[] {
+    const runs: { cells: GridCoord[]; len: number; horiz: boolean }[] = [];
 
-  private findMatches(): GridCoord[] {
-    const matchedCoords: Set<string> = new Set();
-
-    // Horizontal matches
     for (let r = 0; r < this.rows; r++) {
       let len = 1;
-      for (let c = 1; c < this.cols; c++) {
-        if (this.grid[r][c] !== -1 && this.grid[r][c] === this.grid[r][c - 1]) {
+      for (let c = 1; c <= this.cols; c++) {
+        if (c < this.cols && this.grid[r][c].kind !== -1 && this.grid[r][c].kind === this.grid[r][c - 1].kind) {
           len++;
         } else {
           if (len >= 3) {
-            for (let i = 0; i < len; i++) matchedCoords.add(`${r},${c - 1 - i}`);
+            const cells: GridCoord[] = [];
+            for (let k = 0; k < len; k++) cells.push({ row: r, col: c - 1 - k });
+            runs.push({ cells, len, horiz: true });
           }
           len = 1;
         }
       }
-      if (len >= 3) {
-        for (let i = 0; i < len; i++) matchedCoords.add(`${r},${this.cols - 1 - i}`);
-      }
     }
 
-    // Vertical matches
     for (let c = 0; c < this.cols; c++) {
       let len = 1;
-      for (let r = 1; r < this.rows; r++) {
-        if (this.grid[r][c] !== -1 && this.grid[r][c] === this.grid[r - 1][c]) {
+      for (let r = 1; r <= this.rows; r++) {
+        if (r < this.rows && this.grid[r][c].kind !== -1 && this.grid[r][c].kind === this.grid[r - 1][c].kind) {
           len++;
         } else {
           if (len >= 3) {
-            for (let i = 0; i < len; i++) matchedCoords.add(`${r - 1 - i},${c}`);
+            const cells: GridCoord[] = [];
+            for (let k = 0; k < len; k++) cells.push({ row: r - 1 - k, col: c });
+            runs.push({ cells, len, horiz: false });
           }
           len = 1;
         }
       }
-      if (len >= 3) {
-        for (let i = 0; i < len; i++) matchedCoords.add(`${this.rows - 1 - i},${c}`);
-      }
     }
 
-    return Array.from(matchedCoords).map((coord) => {
-      const [row, col] = coord.split(",").map(Number);
-      return { row, col };
-    });
+    return runs;
+  }
+
+  private hasValidMove(): boolean {
+    const swap = (r1: number, c1: number, r2: number, c2: number) => {
+      const t = this.grid[r1][c1];
+      this.grid[r1][c1] = this.grid[r2][c2];
+      this.grid[r2][c2] = t;
+    };
+    for (let r = 0; r < this.rows; r++) {
+      for (let c = 0; c < this.cols; c++) {
+        if (c + 1 < this.cols) {
+          swap(r, c, r, c + 1);
+          const ok = this.findMatchRuns().length > 0;
+          swap(r, c, r, c + 1);
+          if (ok) return true;
+        }
+        if (r + 1 < this.rows) {
+          swap(r, c, r + 1, c);
+          const ok = this.findMatchRuns().length > 0;
+          swap(r, c, r + 1, c);
+          if (ok) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private ensurePlayableBoard(): void {
+    if (!this.hasValidMove()) {
+      this.initBoard();
+      this.ctx.particles.emitText("RESHUFFLED!", 300, 350, "#00F0FF", 18);
+    }
   }
 
   private trySwap(c1: GridCoord, c2: GridCoord): void {
-    const d = Math.abs(c1.col - c2.col) + Math.abs(c1.row - c2.row);
-    if (d !== 1) {
+    if (Math.abs(c1.col - c2.col) + Math.abs(c1.row - c2.row) !== 1) {
       this.selectedCell = null;
       return;
     }
@@ -130,112 +152,180 @@ export class MatchThreeGame implements GameInstance {
     this.grid[c1.row][c1.col] = this.grid[c2.row][c2.col];
     this.grid[c2.row][c2.col] = temp;
 
-    const matches = this.findMatches();
-    if (matches.length > 0) {
+    if (this.findMatchRuns().length > 0) {
       this.movesRemaining--;
       this.combo = 1;
       this.ctx.audio.playRotate();
-      this.resolveCascades();
+      this.resolveCascades(c2);
     } else {
-      // Revert invalid swap
       this.grid[c2.row][c2.col] = this.grid[c1.row][c1.col];
       this.grid[c1.row][c1.col] = temp;
       this.ctx.audio.playHit();
     }
-
     this.selectedCell = null;
   }
 
-  private resolveCascades(): void {
-    let matches = this.findMatches();
-    while (matches.length > 0) {
-      // Clear matched gems & spawn particles
-      for (const m of matches) {
-        const val = this.grid[m.row][m.col];
+  private resolveCascades(origin?: GridCoord): void {
+    let runs = this.findMatchRuns();
+    while (runs.length > 0) {
+      const clearSet = new Set<string>();
+      const spawnSpecials: { row: number; col: number; kind: number; special: GemSpecial }[] = [];
+
+      const queueClear = (r: number, c: number) => {
+        if (r < 0 || r >= this.rows || c < 0 || c >= this.cols) return;
+        const key = `${r},${c}`;
+        if (clearSet.has(key)) return;
+        clearSet.add(key);
+
+        const sp = this.grid[r][c].special;
+        if (sp === "line_h") {
+          for (let cc = 0; cc < this.cols; cc++) queueClear(r, cc);
+        } else if (sp === "line_v") {
+          for (let rr = 0; rr < this.rows; rr++) queueClear(rr, c);
+        } else if (sp === "bomb") {
+          for (let dr = -1; dr <= 1; dr++) {
+            for (let dc = -1; dc <= 1; dc++) queueClear(r + dr, c + dc);
+          }
+        }
+      };
+
+      for (const run of runs) {
+        if (run.len >= 4) {
+          const anchor = origin && run.cells.some((x) => x.row === origin.row && x.col === origin.col) ? origin : run.cells[0];
+          const k = this.grid[anchor.row][anchor.col].kind;
+          if (k !== -1) {
+            spawnSpecials.push({
+              row: anchor.row,
+              col: anchor.col,
+              kind: k,
+              special: run.len >= 5 ? "bomb" : run.horiz ? "line_v" : "line_h",
+            });
+          }
+        }
+        for (const cell of run.cells) queueClear(cell.row, cell.col);
+      }
+
+      for (const key of clearSet) {
+        const [r, c] = key.split(",").map(Number);
+        const val = this.grid[r][c].kind;
         if (val !== -1) {
-          const ox = 44 + m.col * 64 + 32;
-          const oy = 90 + m.row * 64 + 32;
-          this.addParticles(ox, oy, this.gemColors[val], 8);
-          this.grid[m.row][m.col] = -1;
+          this.ctx.particles.emitBurst(44 + c * 64 + 32, 90 + r * 64 + 32, 6, [this.gemColors[val], "#FFFFFF"], 40, 120);
+          this.grid[r][c] = { kind: -1, special: "none" };
         }
       }
 
-      this.score += matches.length * 100 * this.combo;
+      for (const sp of spawnSpecials) {
+        this.grid[sp.row][sp.col] = { kind: sp.kind, special: sp.special };
+      }
+
+      this.score += clearSet.size * 100 * this.combo;
       this.ctx.audio.playCoin();
       this.combo++;
 
-      // Drop gems down
       for (let c = 0; c < this.cols; c++) {
         let emptyRow = this.rows - 1;
         for (let r = this.rows - 1; r >= 0; r--) {
-          if (this.grid[r][c] !== -1) {
+          if (this.grid[r][c].kind !== -1) {
             if (emptyRow !== r) {
               this.grid[emptyRow][c] = this.grid[r][c];
-              this.grid[r][c] = -1;
+              this.grid[r][c] = { kind: -1, special: "none" };
             }
             emptyRow--;
           }
         }
-
-        // Fill remaining top spaces with new gems
         for (let r = emptyRow; r >= 0; r--) {
-          this.grid[r][c] = Math.floor(this.ctx.random.next() * this.gemColors.length);
+          this.grid[r][c] = { kind: this.randomKind(), special: "none" };
         }
       }
 
-      matches = this.findMatches();
+      runs = this.findMatchRuns();
     }
 
-    if (this.score >= this.targetScore) {
+    const goal = this.stageGoals[this.level - 1];
+    if (this.score >= goal) {
       this.isWon = true;
       this.ctx.audio.playVictory();
-      this.ctx.session.setStatus("ready");
+      if (this.level >= this.maxLevels) {
+        this.campaignWon = true;
+        this.ctx.session.endSession("won");
+      } else {
+        this.stageClearTimer = 0;
+      }
     } else if (this.movesRemaining <= 0) {
       this.gameOver = true;
       this.ctx.audio.playGameOver();
-      this.ctx.session.setStatus("game-over");
+      this.ctx.session.endSession("lost");
+    } else {
+      this.ensurePlayableBoard();
     }
   }
 
   public update(dt: number): void {
+    this.ctx.particles.update(dt);
     if (this.isPaused) return;
     this.animTime += dt;
 
-    // Update Particles
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.life -= dt;
-      if (p.life <= 0) this.particles.splice(i, 1);
+    if (this.isWon && !this.campaignWon) {
+      this.stageClearTimer += dt;
+      if (this.stageClearTimer >= 1.6) {
+        this.level++;
+        this.isWon = false;
+        this.movesRemaining = 25;
+        this.selectedCell = null;
+        this.initBoard();
+      }
+      return;
+    }
+
+    if (this.isWon || this.gameOver) return;
+
+    const ptr = this.ctx.input.getPointer();
+    const cellSize = 64;
+    const offX = 44;
+    const offY = 90;
+    const col = Math.floor((ptr.x - offX) / cellSize);
+    const row = Math.floor((ptr.y - offY) / cellSize);
+    const insideBoard = col >= 0 && col < this.cols && row >= 0 && row < this.rows;
+
+    if (ptr.justPressed && insideBoard) {
+      this.cursor = { col, row };
+      this.dragStartCell = { col, row };
+      if (!this.selectedCell) {
+        this.selectedCell = { col, row };
+        this.ctx.audio.playMove();
+      } else if (this.selectedCell.col === col && this.selectedCell.row === row) {
+        this.selectedCell = null;
+      } else if (Math.abs(this.selectedCell.col - col) + Math.abs(this.selectedCell.row - row) === 1) {
+        this.trySwap(this.selectedCell, { col, row });
+      } else {
+        this.selectedCell = { col, row };
+      }
+    } else if (ptr.isDown && this.dragStartCell && insideBoard) {
+      if (Math.abs(this.dragStartCell.col - col) + Math.abs(this.dragStartCell.row - row) === 1) {
+        this.trySwap(this.dragStartCell, { col, row });
+        this.dragStartCell = null;
+      }
+    } else if (ptr.justReleased) {
+      this.dragStartCell = null;
     }
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (!isPressed || this.gameOver || this.isWon || this.isPaused) {
-      if (action === "RESTART" && isPressed) this.reset();
+    if (!isPressed || this.isPaused) return;
+    if (action === "RESTART") {
+      this.reset();
       return;
     }
+    if (this.gameOver || this.isWon) return;
 
     switch (action) {
-      case "MOVE_LEFT":
-        this.cursor.col = Math.max(0, this.cursor.col - 1);
-        this.ctx.audio.playMove();
-        break;
-      case "MOVE_RIGHT":
-        this.cursor.col = Math.min(this.cols - 1, this.cursor.col + 1);
-        this.ctx.audio.playMove();
-        break;
-      case "MOVE_UP":
-        this.cursor.row = Math.max(0, this.cursor.row - 1);
-        this.ctx.audio.playMove();
-        break;
-      case "MOVE_DOWN":
-        this.cursor.row = Math.min(this.rows - 1, this.cursor.row + 1);
-        this.ctx.audio.playMove();
-        break;
+      case "MOVE_LEFT": this.cursor.col = Math.max(0, this.cursor.col - 1); break;
+      case "MOVE_RIGHT": this.cursor.col = Math.min(this.cols - 1, this.cursor.col + 1); break;
+      case "MOVE_UP": this.cursor.row = Math.max(0, this.cursor.row - 1); break;
+      case "MOVE_DOWN": this.cursor.row = Math.min(this.rows - 1, this.cursor.row + 1); break;
       case "ACTION_PRIMARY":
       case "ROTATE":
+      case "CONFIRM":
         if (!this.selectedCell) {
           this.selectedCell = { ...this.cursor };
           this.ctx.audio.playMove();
@@ -243,17 +333,22 @@ export class MatchThreeGame implements GameInstance {
           this.trySwap(this.selectedCell, this.cursor);
         }
         break;
-      case "RESTART":
-        this.reset();
-        break;
     }
   }
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
-  public getLevel(): number { return 1; }
+  public getLevel(): number { return this.level; }
+
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "BOARD", value: `${this.level}/${this.maxLevels}`, accent: "cyan" },
+      { label: "MOVES", value: this.movesRemaining, accent: "yellow" },
+      { label: "GOAL", value: this.stageGoals[this.level - 1], accent: "green" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -261,94 +356,63 @@ export class MatchThreeGame implements GameInstance {
 
     const w = renderer.getWidth();
     const h = renderer.getHeight();
-
     const cellSize = 64;
     const boardWidth = this.cols * cellSize;
     const offX = Math.floor((w - boardWidth) / 2);
     const offY = 90;
+    const targetScore = this.stageGoals[this.level - 1];
 
-    // 1. Crystal Grid Frame
     pr.drawRect(offX - 10, offY - 10, boardWidth + 20, boardWidth + 20, "#1e293b", true);
     pr.drawRect(offX - 6, offY - 6, boardWidth + 12, boardWidth + 12, "#334155", false);
 
-    // 2. Draw Tiles & Gemstones
     for (let r = 0; r < this.rows; r++) {
       for (let c = 0; c < this.cols; c++) {
-        const val = this.grid[r][c];
+        const cell = this.grid[r][c];
         const cx = offX + c * cellSize;
         const cy = offY + r * cellSize;
         const midX = cx + cellSize / 2;
         const midY = cy + cellSize / 2;
 
-        // Tile Backplate
         pr.drawRect(cx, cy, cellSize, cellSize, (r + c) % 2 === 0 ? "#0c1527" : "#09101e", true);
-        pr.drawRect(cx, cy, cellSize, cellSize, "rgba(255,255,255,0.03)", false);
-
-        if (val !== -1) {
-          const col = this.gemColors[val];
-          // 3D Gem Shapes
-          if (val === 0) {
-            // Ruby Rhombus / Diamond
-            pr.drawPixelBlock(midX - 16, midY - 16, 32, col, "#FDA4AF", "#BE123C");
-          } else if (val === 1) {
-            // Emerald Circle Gem
-            pr.drawCircle(midX, midY, 18, col, true);
-            pr.drawCircle(midX - 4, midY - 4, 12, "#86EFAC", true);
-            pr.drawCircle(midX - 5, midY - 5, 4, "#FFFFFF", true);
-          } else if (val === 2) {
-            // Sapphire Square Crystal
-            pr.drawPixelBlock(midX - 16, midY - 16, 32, col, "#BAE6FD", "#0369A1");
-            pr.drawCircle(midX, midY, 6, "#FFFFFF", true);
-          } else if (val === 3) {
-            // Topaz Star Gem
-            pr.drawCircle(midX, midY, 18, col, true);
-            pr.drawCircle(midX, midY, 8, "#FEF08A", true);
-            pr.drawCircle(midX - 3, midY - 3, 3, "#FFFFFF", true);
+        if (cell.kind !== -1) {
+          const col = this.gemColors[cell.kind];
+          if (cell.kind === 0 || cell.kind === 2 || cell.kind === 4) {
+            pr.drawPixelBlock(midX - 16, midY - 16, 32, col, "#FFFFFF", "#0F172A");
           } else {
-            // Amethyst Hexagon
-            pr.drawPixelBlock(midX - 16, midY - 16, 32, col, "#E9D5FF", "#6B21A8");
+            pr.drawCircle(midX, midY, 18, col, true);
+            pr.drawCircle(midX - 4, midY - 4, 5, "#FFFFFF", true);
           }
+
+          if (cell.special === "line_h") pr.drawRect(cx + 8, midY - 3, cellSize - 16, 6, "#FFFFFF", true);
+          else if (cell.special === "line_v") pr.drawRect(midX - 3, cy + 8, 6, cellSize - 16, "#FFFFFF", true);
+          else if (cell.special === "bomb") pr.drawCircle(midX, midY, 8, "#FFFFFF", false);
         }
       }
     }
 
-    // 3. Selection Pulse Ring
     if (this.selectedCell) {
       const sx = offX + this.selectedCell.col * cellSize;
       const sy = offY + this.selectedCell.row * cellSize;
       pr.drawRect(sx + 2, sy + 2, cellSize - 4, cellSize - 4, "#00F0FF", false);
-      pr.drawRect(sx + 3, sy + 3, cellSize - 6, cellSize - 6, "rgba(0, 240, 255, 0.2)", true);
     }
+    pr.drawRect(offX + this.cursor.col * cellSize + 2, offY + this.cursor.row * cellSize + 2, cellSize - 4, cellSize - 4, "#ffd84d", false);
 
-    // 4. Cursor Box
-    const curX = offX + this.cursor.col * cellSize;
-    const curY = offY + this.cursor.row * cellSize;
-    pr.drawRect(curX + 2, curY + 2, cellSize - 4, cellSize - 4, "#ffd84d", false);
+    this.ctx.particles.render(pr);
 
-    // 5. Particles
-    for (const p of this.particles) {
-      pr.drawCircle(p.x, p.y, 2.5, p.color, true);
-    }
-
-    // 6. Top HUD
     pr.drawRect(0, 0, w, 52, "#080e1c", true);
-    pr.drawLine(0, 52, w, 52, "#1e293b", 1);
-    pr.drawText(`MOVES: ${this.movesRemaining}`, 20, 32, { size: 13, color: "#ffd84d", font: "monospace" });
-    pr.drawText(`SCORE: ${this.score}/${this.targetScore}`, w / 2, 32, { size: 13, color: "#38bdf8", align: "center", font: "monospace" });
-    const scorePct = Math.min(1, this.score / this.targetScore);
-    pr.drawRect(w - 120, 24, 100, 8, "#1e293b", true);
-    pr.drawRect(w - 120, 24, 100 * scorePct, 8, "#22c55e", true);
+    pr.drawText(`BOARD ${this.level}/${this.maxLevels} • MOVES: ${this.movesRemaining}`, 20, 32, { size: 12, color: "#ffd84d", font: "monospace" });
+    pr.drawText(`SCORE: ${this.score}/${targetScore}`, w - 20, 32, { size: 12, color: "#38bdf8", align: "right", font: "monospace" });
 
-    // Bottom Controls Bar
-    pr.drawRect(0, h - 45, w, 45, "#080e1c", true);
-    pr.drawLine(0, h - 45, w, h - 45, "#1e293b", 1);
-    pr.drawText("[ARROWS] Move  •  [SPACE / Z] Select & Swap Adjacent  •  [R] Reset", 20, h - 18, { size: 11, color: "#94a3b8", font: "monospace" });
+    pr.drawRect(0, h - 42, w, 42, "#080e1c", true);
+    pr.drawText("[DRAG/CLICK OR ARROWS+SPACE: SWAP  •  4+ MATCH: SPECIAL GEM  •  R: RESET]", w / 2, h - 18, {
+      size: 10, color: "#94a3b8", align: "center", font: "monospace",
+    });
 
     if (this.isWon) {
       pr.drawRect(0, h / 2 - 45, w, 90, "rgba(8,14,28,0.95)", true);
       pr.drawRect(0, h / 2 - 45, w, 90, "#22c55e", false);
-      pr.drawText("TARGET SCORE REACHED — VICTORY!", w / 2, h / 2 - 10, { size: 20, color: "#22c55e", align: "center", font: "monospace" });
-      pr.drawText("PRESS [R] TO PLAY NEXT BOARD", w / 2, h / 2 + 18, { size: 12, color: "#cbd5e1", align: "center", font: "monospace" });
+      pr.drawText(this.campaignWon ? "ALL CRYSTAL BOARDS CLEARED!" : `BOARD ${this.level} CLEARED!`, w / 2, h / 2 - 10, { size: 20, color: "#22c55e", align: "center", font: "monospace" });
+      pr.drawText(this.campaignWon ? "PRESS [R] TO PLAY AGAIN" : "LOADING NEXT STAGE...", w / 2, h / 2 + 18, { size: 12, color: "#cbd5e1", align: "center", font: "monospace" });
     } else if (this.gameOver) {
       pr.drawRect(0, h / 2 - 45, w, 90, "rgba(8,14,28,0.95)", true);
       pr.drawRect(0, h / 2 - 45, w, 90, "#ef4444", false);

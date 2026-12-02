@@ -2,7 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 
 export class TicTacToePlusGame implements GameInstance {
   private ctx!: GameContext;
@@ -22,6 +22,7 @@ export class TicTacToePlusGame implements GameInstance {
   private score: number = 0;
   private isPaused: boolean = false;
   private animTimer: number = 0;
+  private aiThinkTimer: number = 0;
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
@@ -45,6 +46,8 @@ export class TicTacToePlusGame implements GameInstance {
     this.score = 0;
     this.isPaused = false;
     this.animTimer = 0;
+    this.aiThinkTimer = 0;
+    this.ctx.particles.clear();
   }
 
   private check3x3Win(b: number[][]): number {
@@ -99,8 +102,10 @@ export class TicTacToePlusGame implements GameInstance {
         if (masterWin === 1) {
           this.score += 3000;
           this.ctx.audio?.playVictory?.();
+          this.ctx.session.endSession("won");
         } else {
           this.ctx.audio?.playGameOver?.();
+          this.ctx.session.endSession("lost");
         }
         return true;
       }
@@ -111,6 +116,20 @@ export class TicTacToePlusGame implements GameInstance {
       this.activeMaster = { row: sR, col: sC };
     } else {
       this.activeMaster = null; // Free choice if target sub-board is already claimed or full
+    }
+
+    // Check overall draw across all 9 macro boards
+    let anyPlayable = false;
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        if (this.masterBoard[r][c] === 0 && !this.isSubBoardFull(r, c)) {
+          anyPlayable = true;
+        }
+      }
+    }
+    if (!anyPlayable) {
+      this.winner = "draw";
+      this.ctx.session.endSession("lost");
     }
 
     return true;
@@ -139,6 +158,7 @@ export class TicTacToePlusGame implements GameInstance {
 
     if (legalMasters.length === 0) {
       this.winner = "draw";
+      this.ctx.session.endSession("lost");
       return;
     }
 
@@ -187,14 +207,60 @@ export class TicTacToePlusGame implements GameInstance {
   }
 
   public update(dt: number): void {
+    this.ctx.particles.update(dt);
+    if (this.isPaused) return;
     this.animTimer += dt;
+
+    if (this.turn === "ai" && this.winner === null) {
+      this.aiThinkTimer -= dt;
+      if (this.aiThinkTimer <= 0) {
+        this.triggerAIMove();
+      }
+    }
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed) {
+      if (this.winner !== null) {
+        this.reset();
+        return;
+      }
+      if (this.turn !== "player") return;
+      const subCellSize = 52;
+      const subGridSize = 3 * subCellSize;
+      const masterGap = 16;
+      const totalBoardSize = 3 * subGridSize + 2 * masterGap;
+      const offX = Math.floor((600 - totalBoardSize) / 2);
+      const offY = 85;
+      const stride = subGridSize + masterGap;
+
+      const relX = ptr.x - offX;
+      const relY = ptr.y - offY;
+      if (relX >= 0 && relY >= 0) {
+        const mC = Math.floor(relX / stride);
+        const mR = Math.floor(relY / stride);
+        if (mC >= 0 && mC < 3 && mR >= 0 && mR < 3) {
+          const innerX = relX - mC * stride;
+          const innerY = relY - mR * stride;
+          if (innerX < subGridSize && innerY < subGridSize) {
+            const sC = Math.floor(innerX / subCellSize);
+            const sR = Math.floor(innerY / subCellSize);
+            this.cursorRow = mR * 3 + sR;
+            this.cursorCol = mC * 3 + sC;
+            if (this.playMove(mR, mC, sR, sC, 1) && this.winner === null) {
+              this.turn = "ai";
+              this.aiThinkTimer = 0.32;
+            }
+          }
+        }
+      }
+    }
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
     if (!isPressed || this.isPaused) return;
 
     if (this.winner !== null) {
-      if (action === "ACTION_PRIMARY" || action === "RESTART") this.reset();
+      if (action === "ACTION_PRIMARY" || action === "RESTART" || action === "CONFIRM") this.reset();
       return;
     }
 
@@ -220,7 +286,7 @@ export class TicTacToePlusGame implements GameInstance {
         const success = this.playMove(mR, mC, sR, sC, 1);
         if (success && this.winner === null) {
           this.turn = "ai";
-          setTimeout(() => this.triggerAIMove(), 320);
+          this.aiThinkTimer = 0.32;
         }
       }
     } else if (action === "RESTART") {
@@ -230,9 +296,17 @@ export class TicTacToePlusGame implements GameInstance {
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return 1; }
+  public getTelemetry(): HudMetric[] {
+    const playerSubs = this.masterBoard.flat().filter((v) => v === 1).length;
+    const aiSubs = this.masterBoard.flat().filter((v) => v === 2).length;
+    return [
+      { label: "BOARDS", value: `${playerSubs}-${aiSubs}`, accent: "cyan" },
+      { label: "TURN", value: this.turn.toUpperCase(), accent: "yellow" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;

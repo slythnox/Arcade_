@@ -5,12 +5,8 @@ import { createMockContext, createMockRenderer } from "../helpers/mockContext";
 describe("Arcade Game Smoke Tests — every cartridge must survive the gauntlet", () => {
   for (const def of arcadeRegistry) {
     it(`[SMOKE] ${def.name} (${def.slug})`, async () => {
-      // 1. Factory must resolve
-      let instance: any;
-      expect(async () => {
-        instance = await def.createGame();
-      }).not.toThrow();
-      instance = await def.createGame();
+      // 1. Factory must resolve cleanly
+      const instance = await def.createGame();
       expect(instance).toBeTruthy();
       
       // 2. init must not throw

@@ -17,6 +17,8 @@ export const hotlapDefinition: GameDefinition = {
   players: "single",
   category: "arcade",
   subcategory: "racing",
+  controlScheme: "dpad-action",
+  supportsDailySeed: true,
   estimatedPlayTime: "5–20 min",
   thumbnail: {
     src: "/assets/thumbnails/hotlap.png",

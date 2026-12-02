@@ -10,20 +10,13 @@ interface PipeCell {
   row: number;
   openings: [boolean, boolean, boolean, boolean]; // [top, right, bottom, left]
   isFilled: boolean;
-}
-
-interface Particle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  life: number;
-  color: string;
+  locked: boolean;
 }
 
 export class PipeConnectGame implements GameInstance {
   private ctx!: GameContext;
   private readonly size: number = 6;
+  private readonly maxLevel: number = 10;
   private grid: PipeCell[][] = [];
   private cursor: GridCoord = { col: 2, row: 2 };
   private source: GridCoord = { col: 0, row: 0 };
@@ -32,8 +25,8 @@ export class PipeConnectGame implements GameInstance {
   private score: number = 0;
   private level: number = 1;
   private isWon: boolean = false;
+  private isCampaignWon: boolean = false;
   private isPaused: boolean = false;
-  private particles: Particle[] = [];
   private animTime = 0;
 
   public init(ctx: GameContext): void {
@@ -48,44 +41,134 @@ export class PipeConnectGame implements GameInstance {
     this.score = 0;
     this.level = 1;
     this.isWon = false;
+    this.isCampaignWon = false;
     this.isPaused = false;
-    this.particles = [];
+    this.ctx.particles.clear();
     this.generatePipes();
-    this.checkFlow();
+    this.checkFlow(false);
   }
 
   private generatePipes(): void {
-    const templates: [boolean, boolean, boolean, boolean][] = [
+    const decoyTemplates: [boolean, boolean, boolean, boolean][] = [
       [true, false, true, false],
       [true, true, false, false],
-      [false, true, true, false],
       [true, true, true, false],
-      [true, true, true, true],
     ];
 
     this.grid = Array.from({ length: this.size }, (_, r) =>
-      Array.from({ length: this.size }, (_, c) => {
-        const tmpl = templates[Math.floor(this.ctx.random.next() * templates.length)];
-        const rot = Math.floor(this.ctx.random.next() * 4);
-        let openings: [boolean, boolean, boolean, boolean] = [...tmpl];
-        for (let i = 0; i < rot; i++) {
-          openings = [openings[3], openings[0], openings[1], openings[2]];
-        }
-        return {
-          col: c,
-          row: r,
-          openings,
-          isFilled: false,
-        };
-      })
+      Array.from({ length: this.size }, (_, c) => ({
+        col: c,
+        row: r,
+        openings: [false, false, false, false],
+        isFilled: false,
+        locked: (r === this.source.row && c === this.source.col) || (r === this.sink.row && c === this.sink.col),
+      }))
     );
 
-    // Guarantee source and sink initial openings
-    this.grid[this.source.row][this.source.col].openings[1] = true;
-    this.grid[this.sink.row][this.sink.col].openings[3] = true;
+    // 1. Construct a guaranteed simple path from source (0,0) to sink (5,5)
+    let path: GridCoord[] = [];
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const visited = Array.from({ length: this.size }, () => Array(this.size).fill(false));
+      const candidate: GridCoord[] = [];
+      const dfs = (c: number, r: number): boolean => {
+        visited[r][c] = true;
+        candidate.push({ col: c, row: r });
+        if (c === this.sink.col && r === this.sink.row) return true;
+        const dirs = [
+          { dc: 1, dr: 0 },
+          { dc: 0, dr: 1 },
+          { dc: -1, dr: 0 },
+          { dc: 0, dr: -1 },
+        ];
+        for (let i = dirs.length - 1; i > 0; i--) {
+          const j = Math.floor(this.ctx.random.next() * (i + 1));
+          const tmp = dirs[i];
+          dirs[i] = dirs[j];
+          dirs[j] = tmp;
+        }
+        for (const d of dirs) {
+          const nc = c + d.dc;
+          const nr = r + d.dr;
+          if (nc >= 0 && nc < this.size && nr >= 0 && nr < this.size && !visited[nr][nc]) {
+            if (dfs(nc, nr)) return true;
+          }
+        }
+        candidate.pop();
+        return false;
+      };
+      if (dfs(this.source.col, this.source.row) && candidate.length >= 11) {
+        path = candidate;
+        break;
+      }
+    }
+
+    if (path.length === 0) {
+      for (let c = 0; c < this.size; c++) path.push({ col: c, row: 0 });
+      for (let r = 1; r < this.size; r++) path.push({ col: this.size - 1, row: r });
+    }
+
+    // 2. Wire solved path openings along every edge
+    const onPath = new Set<string>();
+    for (let i = 0; i < path.length; i++) {
+      const cur = path[i];
+      onPath.add(`${cur.col},${cur.row}`);
+      if (i > 0) {
+        const prev = path[i - 1];
+        this.connectNeighbor(cur, prev);
+      }
+      if (i < path.length - 1) {
+        const next = path[i + 1];
+        this.connectNeighbor(cur, next);
+      }
+    }
+
+    // 3. Populate non-path decoy tiles + optionally one extra arm on non-source/sink tiles
+    for (let r = 0; r < this.size; r++) {
+      for (let c = 0; c < this.size; c++) {
+        const cell = this.grid[r][c];
+        if (!onPath.has(`${c},${r}`)) {
+          const tmpl = decoyTemplates[Math.floor(this.ctx.random.next() * decoyTemplates.length)];
+          cell.openings = [...tmpl];
+        }
+      }
+    }
+
+    // 4. Scramble interior path & decoy tiles (never lock-rotate source/sink)
+    for (let r = 0; r < this.size; r++) {
+      for (let c = 0; c < this.size; c++) {
+        const cell = this.grid[r][c];
+        if (cell.locked) continue;
+        const rot = 1 + Math.floor(this.ctx.random.next() * 3);
+        for (let k = 0; k < rot; k++) {
+          const op = cell.openings;
+          cell.openings = [op[3], op[0], op[1], op[2]];
+        }
+      }
+    }
+
+    // 5. Ensure puzzle never starts pre-solved
+    this.checkFlow(false);
+    if (this.grid[this.sink.row][this.sink.col].isFilled && path.length > 2) {
+      for (let i = 1; i < path.length - 1; i++) {
+        const mid = path[i];
+        const cell = this.grid[mid.row][mid.col];
+        const op = cell.openings;
+        cell.openings = [op[3], op[0], op[1], op[2]];
+        this.checkFlow(false);
+        if (!this.grid[this.sink.row][this.sink.col].isFilled) break;
+      }
+    }
   }
 
-  private checkFlow(): void {
+  private connectNeighbor(a: GridCoord, b: GridCoord): void {
+    const cell = this.grid[a.row][a.col];
+    if (b.row === a.row - 1) cell.openings[0] = true;
+    else if (b.col === a.col + 1) cell.openings[1] = true;
+    else if (b.row === a.row + 1) cell.openings[2] = true;
+    else if (b.col === a.col - 1) cell.openings[3] = true;
+  }
+
+  private checkFlow(awardWin = true): void {
     for (let r = 0; r < this.size; r++) {
       for (let c = 0; c < this.size; c++) {
         this.grid[r][c].isFilled = false;
@@ -139,30 +222,81 @@ export class PipeConnectGame implements GameInstance {
       }
     }
 
-    if (this.grid[this.sink.row][this.sink.col].isFilled && !this.isWon) {
+    if (awardWin && this.grid[this.sink.row][this.sink.col].isFilled && !this.isWon) {
       this.isWon = true;
-      this.score += Math.max(100, 2000 - this.moves * 50);
+      this.score += Math.max(200, 2000 - this.moves * 40);
       this.ctx.audio.playVictory();
-      this.ctx.session.setStatus("ready");
+      this.ctx.particles.emitBurst(300, 350, 36, ["#38BDF8", "#22C55E", "#FBBF24", "#FFFFFF"], 70, 220);
+      if (this.level >= this.maxLevel) {
+        this.isCampaignWon = true;
+        this.score += 3000;
+        this.ctx.session.endSession("won");
+      }
     }
   }
 
+  private nextLevel(): void {
+    if (this.level >= this.maxLevel) {
+      this.reset();
+      return;
+    }
+    this.level++;
+    this.moves = 0;
+    this.isWon = false;
+    this.generatePipes();
+    this.checkFlow(false);
+    this.ctx.particles.emitText(`LEVEL ${this.level}/${this.maxLevel}`, 300, 120, "#38BDF8", 20);
+  }
+
   private rotatePipe(): void {
+    if (this.isWon) return;
     const cell = this.grid[this.cursor.row][this.cursor.col];
+    if (cell.locked) return;
     const op = cell.openings;
     cell.openings = [op[3], op[0], op[1], op[2]];
     this.moves++;
     this.ctx.audio.playRotate();
-    this.checkFlow();
+    this.checkFlow(true);
   }
 
   public update(dt: number): void {
+    this.ctx.particles.update(dt);
     if (this.isPaused) return;
     this.animTime += dt;
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed) {
+      if (this.isWon) {
+        this.nextLevel();
+        return;
+      }
+      const cellSize = 80;
+      const boardWidth = this.size * cellSize;
+      const offX = Math.floor((600 - boardWidth) / 2);
+      const offY = 110;
+      const col = Math.floor((ptr.x - offX) / cellSize);
+      const row = Math.floor((ptr.y - offY) / cellSize);
+      if (col >= 0 && col < this.size && row >= 0 && row < this.size) {
+        this.cursor = { col, row };
+        this.rotatePipe();
+      }
+    }
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
     if (!isPressed || this.isPaused) return;
+
+    if (action === "RESTART") {
+      this.reset();
+      return;
+    }
+
+    if (this.isWon) {
+      if (action === "ACTION_PRIMARY" || action === "CONFIRM") {
+        this.nextLevel();
+      }
+      return;
+    }
 
     if (action === "MOVE_UP") this.cursor.row = Math.max(0, this.cursor.row - 1);
     if (action === "MOVE_DOWN") this.cursor.row = Math.min(this.size - 1, this.cursor.row + 1);
@@ -172,15 +306,19 @@ export class PipeConnectGame implements GameInstance {
     if (action === "ACTION_PRIMARY" || action === "ROTATE") {
       this.rotatePipe();
     }
-
-    if (action === "RESTART") this.reset();
   }
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
+  public getTelemetry() {
+    return [
+      { label: "LEVEL", value: `${this.level}/${this.maxLevel}`, accent: "cyan" as const },
+      { label: "MOVES", value: this.moves },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -253,23 +391,25 @@ export class PipeConnectGame implements GameInstance {
       }
     }
 
+    this.ctx.particles.render(pr);
+
     // Top HUD
     pr.drawRect(0, 0, w, 52, "#080e1c", true);
     pr.drawLine(0, 52, w, 52, "#1e293b", 1);
-    pr.drawText(`MOVES: ${this.moves}`, 20, 32, { size: 13, color: "#ffd84d", font: "monospace" });
-    pr.drawText(`PIPE CONNECT • SCORE: ${this.score}`, w / 2, 32, { size: 13, color: "#4de8e8", align: "center", font: "monospace" });
+    pr.drawText(`LVL ${this.level}/${this.maxLevel} • MOVES: ${this.moves}`, 20, 32, { size: 12, color: "#ffd84d", font: "monospace" });
+    pr.drawText(`SCORE: ${this.score}`, w / 2, 32, { size: 13, color: "#4de8e8", align: "center", font: "monospace" });
     pr.drawText(this.isWon ? "CIRCUIT COMPLETE" : "FLOW RESTRICTED", w - 20, 32, { size: 13, color: this.isWon ? "#22c55e" : "#f43f5e", align: "right", font: "monospace" });
 
     // Bottom Controls Bar
     pr.drawRect(0, h - 45, w, 45, "#080e1c", true);
     pr.drawLine(0, h - 45, w, h - 45, "#1e293b", 1);
-    pr.drawText("[ARROWS] Move Cursor  •  [SPACE / Z] Rotate Segment  •  [R] Reset", 20, h - 18, { size: 11, color: "#94a3b8", font: "monospace" });
+    pr.drawText("[ARROWS/CLICK] Select  •  [SPACE/Z/CLICK] Rotate Segment  •  [R] Reset", 20, h - 18, { size: 10.5, color: "#94a3b8", font: "monospace" });
 
     if (this.isWon) {
       pr.drawRect(0, h / 2 - 45, w, 90, "rgba(8,14,28,0.95)", true);
       pr.drawRect(0, h / 2 - 45, w, 90, "#22c55e", false);
-      pr.drawText("HYDRAULIC CIRCUIT CONNECTED!", w / 2, h / 2 - 10, { size: 20, color: "#22c55e", align: "center", font: "monospace" });
-      pr.drawText("PRESS [R] TO PLAY NEXT PUZZLE", w / 2, h / 2 + 18, { size: 12, color: "#cbd5e1", align: "center", font: "monospace" });
+      pr.drawText(this.isCampaignWon ? "ALL HYDRAULICS CONNECTED!" : "HYDRAULIC CIRCUIT CONNECTED!", w / 2, h / 2 - 10, { size: 19, color: "#22c55e", align: "center", font: "monospace" });
+      pr.drawText(this.isCampaignWon ? "PRESS [SPACE / R] FOR NEW CAMPAIGN" : "PRESS [SPACE / ENTER / CLICK] FOR NEXT PUZZLE", w / 2, h / 2 + 18, { size: 11.5, color: "#cbd5e1", align: "center", font: "monospace" });
     }
   }
 }

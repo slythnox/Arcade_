@@ -2,8 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import {
   drawBrawlerSprite,
   KEN_PALETTE,
@@ -78,6 +77,9 @@ export class PixelBrawlGame implements GameInstance {
   private p2Combo = 0;
   private roundTimer = 99;
   private roundOver = false;
+  private roundOverTimer = 0;
+  private matchOver = false;
+  private pendingFireballs: Array<{ fighter: FighterState; timer: number }> = [];
   private paused = false;
 
   private groundY = 550;
@@ -104,7 +106,12 @@ export class PixelBrawlGame implements GameInstance {
     this.level = 1;
     this.roundTimer = 99;
     this.roundOver = false;
+    this.roundOverTimer = 0;
+    this.matchOver = false;
+    this.pendingFireballs = [];
     this.fireballs = [];
+    this.keys = { left: false, right: false, up: false, down: false, block: false };
+    this.ctx.particles.clear();
 
     this.p1 = {
       x: 160,
@@ -168,17 +175,63 @@ export class PixelBrawlGame implements GameInstance {
   }
 
   public update(deltaTime: number): void {
-    globalParticles.update(deltaTime);
-    if (this.paused) return;
+    this.ctx.particles.update(deltaTime);
+    if (this.paused || this.matchOver) return;
+
+    if (this.roundOver) {
+      this.roundOverTimer -= deltaTime;
+      if (this.roundOverTimer <= 0) {
+        if (this.p1.wins >= 2) {
+          if (this.level >= 3) {
+            this.score += 10000;
+            this.matchOver = true;
+            this.ctx.session.endSession("won");
+            return;
+          }
+          this.level++;
+          this.score += 5000;
+          this.p1.wins = 0;
+          this.p2.wins = 0;
+          this.round = 1;
+        } else if (this.p2.wins >= 2) {
+          this.matchOver = true;
+          this.ctx.session.endSession("lost");
+          return;
+        } else {
+          this.round++;
+        }
+        this.resetRoundPositions();
+      }
+      return;
+    }
+
+    // Pending fireball startup windups (deterministic, no setTimeout)
+    for (let i = this.pendingFireballs.length - 1; i >= 0; i--) {
+      const pf = this.pendingFireballs[i];
+      pf.timer -= deltaTime;
+      if (pf.timer <= 0) {
+        this.pendingFireballs.splice(i, 1);
+        const f = pf.fighter;
+        if (f.state === "attacking" && f.currentMove === "special") {
+          this.fireballs.push({
+            x: f.x + f.facing * 40,
+            y: f.y - 48,
+            vx: f.facing * 380,
+            fromP1: f === this.p1,
+            damage: 24,
+            active: true,
+            frame: 0,
+          });
+          this.ctx.particles.emitBurst(f.x + f.facing * 40, f.y - 48, 14, ["#38BDF8", "#FFFFFF", "#00F0FF"], 60, 200);
+        }
+      }
+    }
 
     // Round Timer countdown
-    if (!this.roundOver) {
-      this.roundTimer = Math.max(0, this.roundTimer - deltaTime * 0.9);
-      if (this.roundTimer <= 0) {
-        // Time over decision
-        if (this.p1.hp >= this.p2.hp) this.handleKnockout(this.p1, this.p2);
-        else this.handleKnockout(this.p2, this.p1);
-      }
+    this.roundTimer = Math.max(0, this.roundTimer - deltaTime * 0.9);
+    if (this.roundTimer <= 0) {
+      if (this.p1.hp >= this.p2.hp) this.handleKnockout(this.p1, this.p2);
+      else this.handleKnockout(this.p2, this.p1);
     }
 
     // Update fighters
@@ -295,7 +348,7 @@ export class PixelBrawlGame implements GameInstance {
 
     if (ai.aiTimer > 0.35) {
       ai.aiTimer = 0;
-      const roll = Math.random();
+      const roll = this.ctx.random.next();
 
       if (dist > 220) {
         // Long distance: Walk forward or throw Hadouken!
@@ -353,21 +406,7 @@ export class PixelBrawlGame implements GameInstance {
 
     if (move === "special") {
       this.ctx.audio?.playLaser?.();
-      // Spawn Hadouken Energy Wave
-      setTimeout(() => {
-        if (f.state === "attacking" && f.currentMove === "special") {
-          this.fireballs.push({
-            x: f.x + f.facing * 40,
-            y: f.y - 48,
-            vx: f.facing * 380,
-            fromP1: f === this.p1,
-            damage: 24,
-            active: true,
-            frame: 0,
-          });
-          globalParticles.emitBurst(f.x + f.facing * 40, f.y - 48, 14, ["#38BDF8", "#FFFFFF", "#00F0FF"], 60, 200);
-        }
-      }, 140);
+      this.pendingFireballs.push({ fighter: f, timer: 0.14 });
     } else if (move === "heavy_punch") {
       this.ctx.audio?.playPowerUp?.();
     } else {
@@ -383,7 +422,7 @@ export class PixelBrawlGame implements GameInstance {
 
       // Wall hit check
       if (fb.x < 10 || fb.x > this.stageWidth - 10) {
-        globalParticles.emitBurst(fb.x, fb.y, 10, ["#38BDF8", "#FFFFFF"], 40, 160);
+        this.ctx.particles.emitBurst(fb.x, fb.y, 10, ["#38BDF8", "#FFFFFF"], 40, 160);
         this.fireballs.splice(i, 1);
         continue;
       }
@@ -402,19 +441,19 @@ export class PixelBrawlGame implements GameInstance {
 
         if (isBlocking) {
           this.ctx.audio?.playHit?.();
-          globalParticles.emitBurst(fb.x, fb.y, 8, ["#38BDF8", "#FFFFFF"], 50, 180);
-          globalParticles.emitText("GUARD!", target.x, target.y - 80, "#38BDF8", 14);
+          this.ctx.particles.emitBurst(fb.x, fb.y, 8, ["#38BDF8", "#FFFFFF"], 50, 180);
+          this.ctx.particles.emitText("GUARD!", target.x, target.y - 80, "#38BDF8", 14);
         } else {
           target.state = "hitstun";
           target.animFrame = 0;
           target.x += Math.sign(fb.vx) * 20;
           this.ctx.audio?.playExplosion?.();
-          globalParticles.emitBurst(fb.x, fb.y, 22, ["#EF4444", "#ffd84d", "#FFFFFF"], 80, 260);
+          this.ctx.particles.emitBurst(fb.x, fb.y, 22, ["#EF4444", "#ffd84d", "#FFFFFF"], 80, 260);
 
           if (fb.fromP1) {
             this.p1Combo++;
             this.score += 300 * this.p1Combo;
-            globalParticles.emitText(`HADOUKEN! ${this.p1Combo} HIT`, target.x, target.y - 80, "#ffd84d", 16);
+            this.ctx.particles.emitText(`HADOUKEN! ${this.p1Combo} HIT`, target.x, target.y - 80, "#ffd84d", 16);
           } else {
             this.p2Combo++;
           }
@@ -436,7 +475,6 @@ export class PixelBrawlGame implements GameInstance {
     // Only strike during active frames
     const frame = Math.floor(attacker.animFrame);
     if (frame === move.startup + 1) {
-      const hitBoxX = attacker.x + attacker.facing * (move.range / 2);
       const hitBoxY = attacker.y + move.hitY;
 
       const dist = Math.abs(attacker.x - defender.x);
@@ -449,8 +487,8 @@ export class PixelBrawlGame implements GameInstance {
 
         if (isBlocking) {
           this.ctx.audio?.playHit?.();
-          globalParticles.emitBurst(defender.x, defender.y - 50, 6, ["#38BDF8", "#FFFFFF"], 40, 140);
-          globalParticles.emitText("BLOCKED", defender.x, defender.y - 80, "#38BDF8", 12);
+          this.ctx.particles.emitBurst(defender.x, defender.y - 50, 6, ["#38BDF8", "#FFFFFF"], 40, 140);
+          this.ctx.particles.emitText("BLOCKED", defender.x, defender.y - 80, "#38BDF8", 12);
         } else {
           defender.state = "hitstun";
           defender.animFrame = 0;
@@ -458,13 +496,13 @@ export class PixelBrawlGame implements GameInstance {
           this.ctx.audio?.playHit?.();
 
           const hitCol = attacker.currentMove === "heavy_punch" ? ["#F59E0B", "#EF4444", "#FFFFFF"] : ["#ffd84d", "#FFFFFF"];
-          globalParticles.emitBurst(defender.x, hitBoxY, 18, hitCol, 70, 240);
+          this.ctx.particles.emitBurst(defender.x, hitBoxY, 18, hitCol, 70, 240);
 
           if (attacker === this.p1) {
             this.p1Combo++;
             this.score += move.damage * 25 * this.p1Combo;
             if (this.p1Combo > 1) {
-              globalParticles.emitText(`${this.p1Combo} HIT COMBO!`, defender.x, defender.y - 80, "#ffd84d", 16);
+              this.ctx.particles.emitText(`${this.p1Combo} HIT COMBO!`, defender.x, defender.y - 80, "#ffd84d", 16);
             }
           } else {
             this.p2Combo++;
@@ -481,12 +519,13 @@ export class PixelBrawlGame implements GameInstance {
   private handleKnockout(winner: FighterState, loser: FighterState): void {
     if (this.roundOver) return;
     this.roundOver = true;
+    this.roundOverTimer = 1.8;
     loser.hp = 0;
     loser.state = "knockdown";
     loser.animFrame = 0;
 
     this.ctx.audio?.playExplosion?.();
-    globalParticles.emitBurst(loser.x, loser.y - 30, 30, ["#EF4444", "#F59E0B", "#ffd84d"], 100, 320);
+    this.ctx.particles.emitBurst(loser.x, loser.y - 30, 30, ["#EF4444", "#F59E0B", "#ffd84d"], 100, 320);
 
     winner.wins++;
     if (winner === this.p1) {
@@ -495,21 +534,6 @@ export class PixelBrawlGame implements GameInstance {
     } else {
       this.ctx.audio?.playGameOver?.();
     }
-
-    setTimeout(() => {
-      if (this.p1.wins >= 2 || this.p2.wins >= 2) {
-        if (this.p1.wins >= 2) {
-          this.level++;
-          this.score += 10000;
-        }
-        this.p1.wins = 0;
-        this.p2.wins = 0;
-        this.round = 1;
-      } else {
-        this.round++;
-      }
-      this.resetRoundPositions();
-    }, 2200);
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
@@ -536,11 +560,20 @@ export class PixelBrawlGame implements GameInstance {
     if (action === "RESTART" && isPressed) this.reset();
   }
 
-  public pause(): void { this.paused = true; }
+  public pause(): void {
+    this.paused = true;
+    this.keys = { left: false, right: false, up: false, down: false, block: false };
+  }
   public resume(): void { this.paused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "ROUND", value: `R${this.round} (S${this.level}/3)`, accent: "yellow" },
+      { label: "COMBO", value: `${this.p1Combo}x`, accent: "cyan" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -602,8 +635,8 @@ export class PixelBrawlGame implements GameInstance {
       this.p2.palette
     );
 
-    // 4. Render Global Particle Bursts & Hit Sparks
-    globalParticles.render(pr);
+    // 4. Render Particle Bursts & Hit Sparks
+    this.ctx.particles.render(pr);
 
     // 5. Classic Street Fighter II Championship HUD
     const barW = 210;

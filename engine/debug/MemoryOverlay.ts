@@ -22,9 +22,12 @@ export class MemoryOverlay {
   private visible: boolean;
   private metrics: OverlayMetrics;
 
-  constructor() {
-    this.visible = typeof window !== "undefined" &&
+  constructor(forceVisible: boolean = false) {
+    const queryDebug =
+      typeof window !== "undefined" &&
+      typeof window.location?.search === "string" &&
       new URLSearchParams(window.location.search).get("debug") === "1";
+    this.visible = forceVisible || queryDebug;
     this.metrics = { fps: 0, updateMs: 0, renderMs: 0, score: 0, level: 1, gameName: "" };
   }
 
@@ -32,7 +35,7 @@ export class MemoryOverlay {
     Object.assign(this.metrics, metrics);
   }
 
-  public render(ctx: CanvasRenderingContext2D): void {
+  public render(ctx: CanvasRenderingContext2D, logicalWidth?: number): void {
     if (!this.visible) return;
 
     const lines = [
@@ -49,7 +52,8 @@ export class MemoryOverlay {
     const lineH = 16;
     const w = 160;
     const h = pad * 2 + lineH * lines.length;
-    const x = ctx.canvas.width - w - 8;
+    const stageW = logicalWidth ?? ctx.canvas.width;
+    const x = stageW - w - 8;
     const y = 8;
 
     ctx.save();

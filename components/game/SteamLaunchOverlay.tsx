@@ -75,6 +75,12 @@ function playSound(type: 'beep' | 'glitch' | 'rise' | 'boot' | 'chord', timeScal
   }
 }
 
+const BOOT_TEXT = `ARCADE_ KERNEL v2026.8 LOADED
+60 DETERMINISTIC CARTRIDGES: OK
+WEB AUDIO CORE: SYNTHESIZED
+DIGITAL WILDERNESS: GENERATED
+LAUNCH SEQUENCE: READY`;
+
 export interface SteamLaunchOverlayProps {
   active: boolean;
   gameTitle?: string;
@@ -86,12 +92,6 @@ export function SteamLaunchOverlay({ active, gameTitle, onComplete }: SteamLaunc
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rafRef = useRef<number>(0);
   const [bootText, setBootText] = useState('');
-  
-  const fullText = `ARCADE_ KERNEL v2026.8 LOADED
-60 DETERMINISTIC CARTRIDGES: OK
-WEB AUDIO CORE: SYNTHESIZED
-DIGITAL WILDERNESS: GENERATED
-LAUNCH SEQUENCE: READY`;
 
   useEffect(() => {
     if (!active) {
@@ -112,7 +112,6 @@ LAUNCH SEQUENCE: READY`;
     const timeScale = isMobile ? 0.44 : 1.0;
 
     const startTime = performance.now();
-    const currentPhase: Phase = 'hidden';
 
     // Canvas State
     const chunks: any[] = [];
@@ -285,9 +284,9 @@ LAUNCH SEQUENCE: READY`;
           let idx = 0;
           const typeInterval = setInterval(() => {
             idx++;
-            setBootText(fullText.substring(0, idx));
+            setBootText(BOOT_TEXT.substring(0, idx));
             if (idx % 10 === 0) playSound('boot', timeScale);
-            if (idx >= fullText.length) clearInterval(typeInterval);
+            if (idx >= BOOT_TEXT.length) clearInterval(typeInterval);
           }, 20 * timeScale);
           timeouts.push(typeInterval as any);
         }

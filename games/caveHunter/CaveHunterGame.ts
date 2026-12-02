@@ -2,7 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 
 enum Tile {
   EMPTY = 0,
@@ -19,13 +19,12 @@ interface Enemy {
   moveTimer: number;
 }
 
-interface Particle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  life: number;
-  color: string;
+interface Boulder {
+  c: number;
+  r: number;
+  wobble: number;
+  falling: boolean;
+  fallTimer: number;
 }
 
 export class CaveHunterGame implements GameInstance {
@@ -33,8 +32,11 @@ export class CaveHunterGame implements GameInstance {
   private isPaused: boolean = false;
   private gameOver: boolean = false;
   private isWon: boolean = false;
+  private isCampaignWon: boolean = false;
+  private winTimer: number = 0;
   private score: number = 0;
   private level: number = 1;
+  private readonly maxLevels = 6;
   private lives: number = 3;
 
   private grid: Tile[][] = [];
@@ -47,7 +49,7 @@ export class CaveHunterGame implements GameInstance {
   private playerFacing: "left" | "right" | "up" | "down" = "right";
 
   private enemies: Enemy[] = [];
-  private particles: Particle[] = [];
+  private boulders: Boulder[] = [];
   private animTime: number = 0;
 
   public init(ctx: GameContext): void {
@@ -60,15 +62,20 @@ export class CaveHunterGame implements GameInstance {
     this.isPaused = false;
     this.gameOver = false;
     this.isWon = false;
+    this.isCampaignWon = false;
+    this.winTimer = 0;
     this.score = 0;
     this.level = 1;
     this.lives = 3;
-    this.particles = [];
+    this.ctx.particles.clear();
     this.loadLevel();
   }
 
   private loadLevel(): void {
+    this.isWon = false;
+    this.winTimer = 0;
     this.grid = [];
+    this.boulders = [];
     for (let r = 0; r < this.rows; r++) {
       const row: Tile[] = [];
       for (let c = 0; c < this.cols; c++) {
@@ -84,21 +91,36 @@ export class CaveHunterGame implements GameInstance {
     this.grid[1][9] = Tile.EMPTY;
     this.grid[2][9] = Tile.EMPTY;
 
-    // Scatter rocks
-    for (let i = 0; i < 4; i++) {
+    // Place rocks away from starting shaft
+    let placed = 0;
+    let attempts = 0;
+    while (placed < 4 && attempts < 40) {
+      attempts++;
       const rx = Math.floor(this.ctx.random.next() * (this.cols - 2)) + 1;
       const ry = Math.floor(this.ctx.random.next() * (this.rows - 6)) + 3;
-      this.grid[ry][rx] = Tile.ROCK;
+      if (rx === 9 && ry <= 4) continue;
+      if (this.grid[ry][rx] !== Tile.ROCK) {
+        this.grid[ry][rx] = Tile.ROCK;
+        this.boulders.push({ c: rx, r: ry, wobble: 0, falling: false, fallTimer: 0 });
+        placed++;
+      }
     }
 
     // Spawn enemies in pre-dug pockets
     this.enemies = [];
-    const count = 3 + Math.min(4, this.level);
+    const count = 3 + Math.min(5, this.level);
     for (let i = 0; i < count; i++) {
-      const ex = Math.floor(this.ctx.random.next() * (this.cols - 4)) + 2;
-      const ey = Math.floor(this.ctx.random.next() * (this.rows - 6)) + 4;
+      let ex = Math.floor(this.ctx.random.next() * (this.cols - 4)) + 2;
+      let ey = Math.floor(this.ctx.random.next() * (this.rows - 6)) + 4;
+      if (Math.abs(ex - this.playerX) <= 2 && Math.abs(ey - this.playerY) <= 3) {
+        ex = ex < 9 ? 2 : this.cols - 3;
+        ey = Math.min(this.rows - 2, ey + 4);
+      }
+      if (this.grid[ey][ex] === Tile.ROCK) continue;
       this.grid[ey][ex] = Tile.EMPTY;
-      this.grid[ey][Math.min(this.cols - 1, ex + 1)] = Tile.EMPTY;
+      if (this.grid[ey][Math.min(this.cols - 1, ex + 1)] !== Tile.ROCK) {
+        this.grid[ey][Math.min(this.cols - 1, ex + 1)] = Tile.EMPTY;
+      }
       this.enemies.push({
         x: ex,
         y: ey,
@@ -111,32 +133,80 @@ export class CaveHunterGame implements GameInstance {
   }
 
   private addParticles(x: number, y: number, color: string, count = 8): void {
-    for (let i = 0; i < count; i++) {
-      const ang = this.ctx.random.next() * Math.PI * 2;
-      const spd = 30 + this.ctx.random.next() * 90;
-      this.particles.push({
-        x,
-        y,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        life: 0.4,
-        color,
-      });
-    }
+    this.ctx.particles.emitBurst(x, y, count, [color, "#FFFFFF"], 30, 110);
   }
 
   public update(dt: number): void {
-    if (this.gameOver || this.isWon || this.isPaused) return;
+    this.ctx.particles.update(dt);
+    if (this.gameOver || this.isPaused) return;
     this.animTime += dt;
 
-    // Deflate enemies over time
+    if (this.isWon) {
+      if (this.isCampaignWon) return;
+      this.winTimer -= dt;
+      if (this.winTimer <= 0) {
+        this.level++;
+        this.loadLevel();
+      }
+      return;
+    }
+
+    // Update falling boulders
+    for (let i = this.boulders.length - 1; i >= 0; i--) {
+      const b = this.boulders[i];
+      if (!b.falling) {
+        if (b.r + 1 < this.rows && this.grid[b.r + 1][b.c] === Tile.EMPTY) {
+          b.wobble += dt;
+          if (b.wobble >= 0.45) {
+            b.falling = true;
+            b.fallTimer = 0;
+          }
+        } else {
+          b.wobble = 0;
+        }
+      } else {
+        b.fallTimer += dt;
+        if (b.fallTimer >= 0.14) {
+          b.fallTimer = 0;
+          if (b.r + 1 < this.rows && this.grid[b.r + 1][b.c] === Tile.EMPTY) {
+            this.grid[b.r][b.c] = Tile.EMPTY;
+            b.r++;
+            this.grid[b.r][b.c] = Tile.ROCK;
+
+            // Crush any enemy caught underneath
+            const before = this.enemies.length;
+            this.enemies = this.enemies.filter((e) => !(e.x === b.c && e.y === b.r));
+            const crushed = before - this.enemies.length;
+            if (crushed > 0) {
+              this.score += crushed * 1000;
+              this.addParticles(12 + b.c * this.tileSize + 16, 64 + b.r * this.tileSize + 16, "#FBBF24", 18);
+              this.ctx.audio.playExplosion();
+            }
+
+            // Crush player if underneath
+            if (b.c === this.playerX && b.r === this.playerY) {
+              this.hurtPlayer();
+              return;
+            }
+          } else {
+            // Landed on soil/bottom -> shatter if dropped
+            this.grid[b.r][b.c] = Tile.EMPTY;
+            this.addParticles(12 + b.c * this.tileSize + 16, 64 + b.r * this.tileSize + 16, "#94A3B8", 12);
+            this.ctx.audio.playHit();
+            this.boulders.splice(i, 1);
+          }
+        }
+      }
+    }
+
+    // Deflate & move enemies
+    const stepPeriod = Math.max(0.26, 0.48 - this.level * 0.03);
     for (const e of this.enemies) {
       if (e.inflation > 0) {
         e.inflation = Math.max(0, e.inflation - dt * 0.8);
       } else {
-        // Enemy AI movement
         e.moveTimer += dt;
-        if (e.moveTimer >= 0.45) {
+        if (e.moveTimer >= stepPeriod) {
           e.moveTimer = 0;
           const dirs = [
             { x: 1, y: 0 },
@@ -149,7 +219,6 @@ export class CaveHunterGame implements GameInstance {
           const ny = e.y + d.y;
 
           if (nx >= 0 && nx < this.cols && ny >= 1 && ny < this.rows) {
-            // Can move freely in dug tunnels or slowly burrow through soil
             if (this.grid[ny][nx] !== Tile.ROCK) {
               e.x = nx;
               e.y = ny;
@@ -158,17 +227,9 @@ export class CaveHunterGame implements GameInstance {
         }
       }
 
-      // Check collision with player
       if (e.inflation === 0 && e.x === this.playerX && e.y === this.playerY) {
-        this.lives--;
-        this.ctx.audio.playExplosion();
-        if (this.lives <= 0) {
-          this.gameOver = true;
-          this.ctx.session.setStatus("game-over");
-        } else {
-          this.playerX = 9;
-          this.playerY = 1;
-        }
+        this.hurtPlayer();
+        return;
       }
     }
 
@@ -177,17 +238,26 @@ export class CaveHunterGame implements GameInstance {
       this.isWon = true;
       this.score += 2500 * this.level;
       this.ctx.audio.playVictory();
-      this.level++;
-      setTimeout(() => this.loadLevel(), 1500);
+      if (this.level >= this.maxLevels) {
+        this.isCampaignWon = true;
+        this.score += 5000;
+        this.ctx.session.endSession("won");
+      } else {
+        this.winTimer = 1.5;
+      }
     }
+  }
 
-    // Update Particles
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.life -= dt;
-      if (p.life <= 0) this.particles.splice(i, 1);
+  private hurtPlayer(): void {
+    this.lives--;
+    this.ctx.audio.playExplosion();
+    this.addParticles(12 + this.playerX * this.tileSize + 16, 64 + this.playerY * this.tileSize + 16, "#EF4444", 16);
+    if (this.lives <= 0) {
+      this.gameOver = true;
+      this.ctx.session.endSession("lost");
+    } else {
+      this.playerX = 9;
+      this.playerY = 1;
     }
   }
 
@@ -258,10 +328,17 @@ export class CaveHunterGame implements GameInstance {
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
   public getLives(): number { return this.lives; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "LEVEL", value: `${this.level}/${this.maxLevels}`, accent: "cyan" },
+      { label: "ENEMIES", value: this.enemies.length },
+      { label: "LIVES", value: this.lives },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -317,9 +394,7 @@ export class CaveHunterGame implements GameInstance {
     }
 
     // 3. Particles
-    for (const p of this.particles) {
-      pr.drawCircle(p.x, p.y, 2, p.color, true);
-    }
+    this.ctx.particles.render(pr);
 
     // 4. Draw Enemies (Pooka Goggles Monster & Fygar Fire Dragon)
     for (let idx = 0; idx < this.enemies.length; idx++) {
@@ -384,8 +459,8 @@ export class CaveHunterGame implements GameInstance {
     } else if (this.isWon) {
       pr.drawRect(0, h / 2 - 45, w, 90, "rgba(8,14,28,0.95)", true);
       pr.drawRect(0, h / 2 - 45, w, 90, "#22C55E", false);
-      pr.drawText(`SECTOR ${this.level - 1} CLEARED!`, w / 2, h / 2 - 10, { size: 20, color: "#22C55E", align: "center", font: "monospace" });
-      pr.drawText("DIGGING DEEPER INTO CAVE...", w / 2, h / 2 + 18, { size: 12, color: "#cbd5e1", align: "center", font: "monospace" });
+      pr.drawText(this.isCampaignWon ? "ALL CAVERNS CLEARED!" : `SECTOR ${this.level} CLEARED!`, w / 2, h / 2 - 10, { size: 20, color: "#22C55E", align: "center", font: "monospace" });
+      pr.drawText(this.isCampaignWon ? "PRESS [R] TO PLAY AGAIN" : "DIGGING DEEPER INTO CAVE...", w / 2, h / 2 + 18, { size: 12, color: "#cbd5e1", align: "center", font: "monospace" });
     }
   }
 }

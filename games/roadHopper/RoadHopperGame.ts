@@ -2,8 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { GameAction, HudMetric } from "../../core/types/game";
 
 export type LaneType =
   | "grass"
@@ -162,7 +161,7 @@ export class RoadHopperGame implements GameInstance {
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
     if (this.gameOver || this.isPaused) return;
 
     this.animTime += dt;
@@ -187,7 +186,7 @@ export class RoadHopperGame implements GameInstance {
       if (this.jumpProgress === 0) {
         this.playerX = this.targetX;
         this.playerY = this.targetY;
-        globalParticles.emitBurst((this.playerX + 0.5) * 50 + 25, 540, 4, ["#10B981", "#FFFFFF"], 20, 80);
+        this.ctx.particles.emitBurst((this.playerX + 0.5) * 50 + 25, 540, 4, ["#10B981", "#FFFFFF"], 20, 80);
       }
     }
 
@@ -238,8 +237,8 @@ export class RoadHopperGame implements GameInstance {
         this.coins++;
         this.score += 150;
         this.ctx.audio?.playCoin?.();
-        globalParticles.emitBurst((lane.coinX + 0.5) * 50 + 25, 400, 12, ["#FFD84D", "#FFFFFF", "#F59E0B"], 50, 160);
-        globalParticles.emitText("+150", (lane.coinX + 0.5) * 50 + 25, 380, "#FFD84D", 14);
+        this.ctx.particles.emitBurst((lane.coinX + 0.5) * 50 + 25, 400, 12, ["#FFD84D", "#FFFFFF", "#F59E0B"], 50, 160);
+        this.ctx.particles.emitText("+150", (lane.coinX + 0.5) * 50 + 25, 380, "#FFD84D", 14);
       }
     }
 
@@ -265,11 +264,12 @@ export class RoadHopperGame implements GameInstance {
   private handlePlayerDeath(cause: string): void {
     this.lives--;
     this.ctx.audio?.playExplosion?.();
-    globalParticles.emitBurst((this.playerX + 0.5) * 50 + 25, 520, 26, ["#10B981", "#EF4444", "#FFFFFF"], 80, 260);
+    this.ctx.particles.emitBurst((this.playerX + 0.5) * 50 + 25, 520, 26, ["#10B981", "#EF4444", "#FFFFFF"], 80, 260);
+    this.ctx.particles.emitText(cause, 300, 300, "#EF4444", 14);
 
     if (this.lives <= 0) {
       this.gameOver = true;
-      this.ctx.session.setStatus("game-over");
+      this.ctx.session.endSession("lost");
     } else {
       // Respawn at safe start on current distance
       this.targetY = Math.max(0, this.playerY - 2);
@@ -281,8 +281,11 @@ export class RoadHopperGame implements GameInstance {
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (!isPressed || this.gameOver || this.isPaused) {
-      if (action === "RESTART" && isPressed) this.reset();
+    if (!isPressed || this.isPaused) return;
+    if (this.gameOver) {
+      if (action === "RESTART" || action === "ACTION_PRIMARY" || action === "CONFIRM") {
+        this.reset();
+      }
       return;
     }
 
@@ -338,10 +341,16 @@ export class RoadHopperGame implements GameInstance {
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
   public getLives(): number { return this.lives; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "DIST", value: `${this.maxReachedY}m`, accent: "yellow" },
+      { label: "COINS", value: this.coins, accent: "cyan" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -559,8 +568,8 @@ export class RoadHopperGame implements GameInstance {
 
     pr.restore();
 
-    // 3. Render Global Particles
-    globalParticles.render(pr);
+    // 3. Render Particles
+    this.ctx.particles.render(pr);
 
     // 4. Top Retro Arcade HUD
     pr.drawRect(12, 12, w - 24, 38, "rgba(8, 14, 28, 0.9)", true);

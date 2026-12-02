@@ -8,7 +8,7 @@ import type { TetrominoType} from "./TetrisPiece";
 import { TetrisPiece, TETROMINO_SHAPES } from "./TetrisPiece";
 import { tryRotateSRS } from "./TetrisRotation";
 import { calculateLineScore } from "./TetrisScoring";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { HudMetric } from "../../core/types/game";
 
 export class TetrisGame implements GameInstance {
   private ctx!: GameContext;
@@ -55,6 +55,7 @@ export class TetrisGame implements GameInstance {
     this.canHold = true;
     this.holdPieceType = null;
     this.bag = [];
+    this.ctx.particles.clear();
 
     this.spawnNextPiece();
     this.spawnNextPiece();
@@ -88,13 +89,13 @@ export class TetrisGame implements GameInstance {
     // Check immediately if top-out / game over
     if (!this.board.isValidPosition(this.currentPiece)) {
       this.gameOver = true;
-      this.ctx.session.setStatus("game-over");
+      this.ctx.session.endSession("lost");
       this.ctx.audio.playGameOver();
     }
   }
 
   public update(deltaTime: number): void {
-    globalParticles.update(deltaTime);
+    this.ctx.particles.update(deltaTime);
     if (this.gameOver || this.isPaused) return;
 
     this.dropTimer += deltaTime;
@@ -138,7 +139,7 @@ export class TetrisGame implements GameInstance {
 
     if (topOut) {
       this.gameOver = true;
-      this.ctx.session.setStatus("game-over");
+      this.ctx.session.endSession("lost");
       this.ctx.audio.playGameOver();
       return;
     }
@@ -151,9 +152,9 @@ export class TetrisGame implements GameInstance {
       this.level = Math.floor(this.lines / 10) + 1;
       this.ctx.audio.playLineClear();
 
-      const textLabel = clearedRows.length === 4 ? "TETRIS! +1200" : `+${pts}`;
-      const rowY = clearedRows[0] ? clearedRows[0] * 29 + 100 : 300;
-      globalParticles.emitBurst(
+      const textLabel = clearedRows.length === 4 ? `TETRIS! +${pts}` : `+${pts}`;
+      const rowY = this.boardOffsetY + (clearedRows[0] ?? 8) * this.cellSize;
+      this.ctx.particles.emitBurst(
         300,
         rowY,
         clearedRows.length * 16,
@@ -161,7 +162,7 @@ export class TetrisGame implements GameInstance {
         80,
         260
       );
-      globalParticles.emitText(textLabel, 300, rowY - 20, "#FFD700", 22);
+      this.ctx.particles.emitText(textLabel, 300, rowY - 20, "#FFD700", 22);
     }
 
     this.spawnNextPiece();
@@ -195,6 +196,9 @@ export class TetrisGame implements GameInstance {
       this.currentPiece = new TetrisPiece(prevHold, 3, 0);
       this.currentPiece.x = Math.floor((10 - this.currentPiece.getWidth()) / 2);
       this.currentPiece.y = 0;
+      this.isLocking = false;
+      this.lockDelayTimer = 0;
+      this.dropTimer = 0;
     }
 
     this.canHold = false;
@@ -258,6 +262,11 @@ export class TetrisGame implements GameInstance {
   public destroy(): void {
     this.currentPiece = null;
     this.nextPiece = null;
+    this.ctx?.particles?.clear();
+  }
+
+  public getTelemetry(): HudMetric[] {
+    return [{ label: "HOLD", value: this.holdPieceType ?? "--", accent: "cyan" }];
   }
 
   public getScore(): number {
@@ -434,8 +443,8 @@ export class TetrisGame implements GameInstance {
     pr.drawText("SPACE : HARD DROP", previewX + 12, ctrlY + 92, { size: 11, color: "#94a3b8", font: "monospace" });
     pr.drawText("C / SHIFT : HOLD", previewX + 12, ctrlY + 114, { size: 11, color: "#94a3b8", font: "monospace" });
 
-    // Render Global Particle Explosions & Score Popups
-    globalParticles.render(pr);
+    // Render Particle Explosions & Score Popups
+    this.ctx.particles.render(pr);
 
     // Game Over Overlay
     if (this.gameOver) {

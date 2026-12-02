@@ -2,430 +2,452 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import { Vector2 } from "../../core/math/vector";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
-import { drawSpaceshipSprite } from "../../engine/rendering/spaceshipSprite";
 
-interface CaveSegment {
-  x: number;
-  topY: number;
-  bottomY: number;
-}
-
-interface Crystal {
-  id: number;
+interface RevealedPip {
   x: number;
   y: number;
-  collected: boolean;
-}
-
-interface Particle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
   life: number;
-  maxLife: number;
   color: string;
 }
 
-interface CaveBiome {
-  name: string;
-  minDist: number;
-  bgGradTop: string;
-  bgGradMid: string;
-  bgGradBot: string;
-  rockColor: string;
-  lineColor: string;
-  crystalColor: string;
+interface SonarRing {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  alpha: number;
+  color: string;
 }
 
-const CAVE_BIOMES: CaveBiome[] = [
-  {
-    name: "BIOLUMINESCENT CYAN ABYSS",
-    minDist: 0,
-    bgGradTop: "#050614",
-    bgGradMid: "#0B0F2A",
-    bgGradBot: "#040512",
-    rockColor: "#0F172A",
-    lineColor: "#00F0FF",
-    crystalColor: "#00F0FF",
-  },
-  {
-    name: "MOLTEN MAGMA CHASM",
-    minDist: 1500,
-    bgGradTop: "#1A0606",
-    bgGradMid: "#2D0D0D",
-    bgGradBot: "#140404",
-    rockColor: "#261313",
-    lineColor: "#EF4444",
-    crystalColor: "#F59E0B",
-  },
-  {
-    name: "TOXIC EMERALD GROTTO",
-    minDist: 3000,
-    bgGradTop: "#04140A",
-    bgGradMid: "#0A2818",
-    bgGradBot: "#031008",
-    rockColor: "#0F2618",
-    lineColor: "#10B981",
-    crystalColor: "#34D399",
-  },
-  {
-    name: "COSMIC CRYSTAL VOID",
-    minDist: 4500,
-    bgGradTop: "#120520",
-    bgGradMid: "#220B38",
-    bgGradBot: "#0D0417",
-    rockColor: "#1E1130",
-    lineColor: "#C084FC",
-    crystalColor: "#E879F9",
-  },
-];
+interface Stalker {
+  pos: Vector2;
+  target: Vector2 | null;
+  alertTimer: number;
+  speed: number;
+  revealedTimer: number;
+}
 
-export class CaveEscapeGame implements GameInstance {
+interface Beacon {
+  x: number;
+  y: number;
+  collected: boolean;
+  revealedTimer: number;
+}
+
+export class SonarEchoGame implements GameInstance {
   private ctx!: GameContext;
+  private readonly cols = 13;
+  private readonly rows = 13;
+  private readonly cellSize = 42;
+  private readonly offX = 27;
+  private readonly offY = 80;
 
-  private shipPos: Vector2 = new Vector2(140, 350);
-  private shipVy: number = 0;
-  private isThrusting: boolean = false;
+  private walls: boolean[][] = [];
+  private playerPos: Vector2 = new Vector2(1.5, 1.5);
+  private exitCell = { x: 11, y: 11 };
+  private beacons: Beacon[] = [];
+  private stalkers: Stalker[] = [];
+  private pips: RevealedPip[] = [];
+  private rings: SonarRing[] = [];
+  private decoys: { x: number; y: number; timer: number }[] = [];
 
-  private caveSegments: CaveSegment[] = [];
-  private crystals: Crystal[] = [];
-  private particles: Particle[] = [];
-  private readonly segmentWidth: number = 18;
+  private moveLeft = false;
+  private moveRight = false;
+  private moveUp = false;
+  private moveDown = false;
+  private decoyCount = 3;
+  private pingCooldown = 0;
+  private hull = 3;
+  private invulnTimer = 0;
 
-  private scrollSpeed: number = 280;
-  private distance: number = 0;
-  private score: number = 0;
-  private level: number = 1;
-  private lastBiomeIndex: number = 0;
-
-  private gameOver: boolean = false;
-  private isPaused: boolean = false;
-  private animTime: number = 0;
-  private screenShake: number = 0;
-
-  private boundPointerDown?: (e: MouseEvent | PointerEvent) => void;
-  private boundPointerUp?: (e: MouseEvent | PointerEvent) => void;
+  private level = 1;
+  private readonly maxLevels = 6;
+  private score = 0;
+  private isWon = false;
+  private campaignWon = false;
+  private gameOver = false;
+  private isPaused = false;
+  private stageTimer = 0;
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
     this.reset();
-    this.attachPointerControls();
-  }
-
-  private attachPointerControls(): void {
-    this.boundPointerDown = (e: MouseEvent | PointerEvent) => {
-      if (e.button === 0) {
-        this.isThrusting = true;
-      }
-    };
-
-    this.boundPointerUp = (e: MouseEvent | PointerEvent) => {
-      if (e.button === 0) {
-        this.isThrusting = false;
-      }
-    };
-
-    if (typeof window !== "undefined") {
-      window.addEventListener("pointerdown", this.boundPointerDown);
-      window.addEventListener("pointerup", this.boundPointerUp);
-    }
   }
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
-    this.shipPos = new Vector2(140, 350);
-    this.shipVy = 0;
-    this.isThrusting = false;
-    this.scrollSpeed = 280;
-    this.distance = 0;
-    this.score = 0;
+    this.ctx.particles.clear();
     this.level = 1;
-    this.lastBiomeIndex = 0;
+    this.hull = 3;
+    this.score = 0;
+    this.isWon = false;
+    this.campaignWon = false;
     this.gameOver = false;
     this.isPaused = false;
-    this.animTime = 0;
-    this.screenShake = 0;
+    this.stageTimer = 0;
+    this.moveLeft = false;
+    this.moveRight = false;
+    this.moveUp = false;
+    this.moveDown = false;
+    this.loadTrench(this.level);
+  }
 
-    this.caveSegments = [];
-    this.crystals = [];
-    this.particles = [];
+  private gridToWorld(gx: number, gy: number): { x: number; y: number } {
+    return { x: this.offX + gx * this.cellSize, y: this.offY + gy * this.cellSize };
+  }
 
-    const curTop = 110;
-    const curBottom = 590;
-    for (let x = 0; x < 680; x += this.segmentWidth) {
-      this.caveSegments.push({
-        x,
-        topY: curTop,
-        bottomY: curBottom,
+  private loadTrench(lvl: number): void {
+    // Generate guaranteed connected maze via randomized DFS + extra loops
+    this.walls = Array.from({ length: this.rows }, () => Array(this.cols).fill(true));
+    const carve = (cx: number, cy: number) => {
+      this.walls[cy][cx] = false;
+      const dirs = this.ctx.random.shuffle([
+        [0, -2], [2, 0], [0, 2], [-2, 0],
+      ]);
+      for (const [dx, dy] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx > 0 && nx < this.cols - 1 && ny > 0 && ny < this.rows - 1 && this.walls[ny][nx]) {
+          this.walls[cy + dy / 2][cx + dx / 2] = false;
+          carve(nx, ny);
+        }
+      }
+    };
+    carve(1, 1);
+    for (let r = 2; r < this.rows - 2; r++) {
+      for (let c = 2; c < this.cols - 2; c++) {
+        if (this.walls[r][c] && this.ctx.random.next() < 0.16) this.walls[r][c] = false;
+      }
+    }
+
+    this.playerPos = new Vector2(1.5, 1.5);
+    this.exitCell = { x: this.cols - 2, y: this.rows - 2 };
+    this.walls[this.exitCell.y][this.exitCell.x] = false;
+    this.decoyCount = 3;
+    this.pingCooldown = 0;
+    this.invulnTimer = 1.2;
+    this.pips = [];
+    this.rings = [];
+    this.decoys = [];
+
+    const openCells: { x: number; y: number }[] = [];
+    for (let r = 1; r < this.rows - 1; r++) {
+      for (let c = 1; c < this.cols - 1; c++) {
+        if (!this.walls[r][c] && Math.hypot(c - 1.5, r - 1.5) > 3.5 && !(c === this.exitCell.x && r === this.exitCell.y)) {
+          openCells.push({ x: c + 0.5, y: r + 0.5 });
+        }
+      }
+    }
+    const shuffled = this.ctx.random.shuffle(openCells);
+
+    this.beacons = [];
+    for (let i = 0; i < 3 && i < shuffled.length; i++) {
+      this.beacons.push({ x: shuffled[i].x, y: shuffled[i].y, collected: false, revealedTimer: 2.0 });
+    }
+
+    this.stalkers = [];
+    const stalkerCount = Math.min(4, 1 + Math.floor(lvl / 2));
+    for (let i = 0; i < stalkerCount && 3 + i < shuffled.length; i++) {
+      const cell = shuffled[3 + i];
+      this.stalkers.push({
+        pos: new Vector2(cell.x, cell.y),
+        target: null,
+        alertTimer: 0,
+        speed: 1.9 + lvl * 0.22,
+        revealedTimer: 0,
       });
+    }
+
+    this.emitSonar(this.playerPos.x, this.playerPos.y, 4.2, false);
+  }
+
+  public emitSonar(gridX: number, gridY: number, tileRadius: number, alertStalkers: boolean = true): void {
+    const worldPt = this.gridToWorld(gridX, gridY);
+    this.rings.push({
+      x: worldPt.x,
+      y: worldPt.y,
+      radius: 8,
+      maxRadius: tileRadius * this.cellSize,
+      alpha: 1,
+      color: alertStalkers ? "#00F0FF" : "#34D399",
+    });
+    this.ctx.audio?.playTone?.(alertStalkers ? 780 : 520, "sine", 140, 0.18);
+
+    // Paint revealed wall pips in radius
+    for (let r = 0; r < this.rows; r++) {
+      for (let c = 0; c < this.cols; c++) {
+        if (!this.walls[r][c]) continue;
+        const d = Math.hypot(c + 0.5 - gridX, r + 0.5 - gridY);
+        if (d <= tileRadius) {
+          this.pips.push({ x: c, y: r, life: 4.5 - (d / tileRadius) * 1.5, color: "#00F0FF" });
+        }
+      }
+    }
+
+    for (const b of this.beacons) {
+      if (!b.collected && Math.hypot(b.x - gridX, b.y - gridY) <= tileRadius) {
+        b.revealedTimer = 5.0;
+      }
+    }
+
+    if (alertStalkers) {
+      for (const s of this.stalkers) {
+        const d = Math.hypot(s.pos.x - gridX, s.pos.y - gridY);
+        if (d <= tileRadius * 1.35) {
+          s.target = new Vector2(gridX, gridY);
+          s.alertTimer = 4.5;
+          s.revealedTimer = 3.5;
+        }
+      }
     }
   }
 
-  private getCurrentBiome(): CaveBiome {
-    const cycleDist = (this.distance * 0.1) % 6000;
-    for (let i = CAVE_BIOMES.length - 1; i >= 0; i--) {
-      if (cycleDist >= CAVE_BIOMES[i].minDist) {
-        return CAVE_BIOMES[i];
-      }
-    }
-    return CAVE_BIOMES[0];
+  public triggerPing(): void {
+    if (this.pingCooldown > 0 || this.gameOver || this.isWon || this.isPaused) return;
+    this.pingCooldown = 0.7;
+    this.emitSonar(this.playerPos.x, this.playerPos.y, 5.2, true);
+  }
+
+  public tossDecoy(): void {
+    if (this.decoyCount <= 0 || this.gameOver || this.isWon || this.isPaused) return;
+    this.decoyCount--;
+    this.decoys.push({ x: this.playerPos.x, y: this.playerPos.y, timer: 4.0 });
+    this.emitSonar(this.playerPos.x, this.playerPos.y, 6.2, true);
+  }
+
+  private isPassable(gx: number, gy: number): boolean {
+    const cx = Math.floor(gx);
+    const cy = Math.floor(gy);
+    if (cx < 0 || cx >= this.cols || cy < 0 || cy >= this.rows) return false;
+    return !this.walls[cy][cx];
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
     if (this.gameOver || this.isPaused) return;
 
-    this.animTime += dt;
-    if (this.screenShake > 0) this.screenShake -= dt * 3;
-
-    // Thruster flight physics
-    if (this.isThrusting) {
-      this.shipVy -= 960 * dt;
-      // Plasma exhaust particles
-      if (Math.random() < 0.8) {
-        this.particles.push({
-          x: this.shipPos.x - 16,
-          y: this.shipPos.y + (Math.random() - 0.5) * 6,
-          vx: -180 - Math.random() * 80,
-          vy: (Math.random() - 0.5) * 40,
-          life: 0.25,
-          maxLife: 0.25,
-          color: Math.random() < 0.5 ? "#00F0FF" : "#FEF08A",
-        });
+    if (this.isWon && !this.campaignWon) {
+      this.stageTimer += dt;
+      if (this.stageTimer >= 1.4) {
+        this.isWon = false;
+        this.level++;
+        this.loadTrench(this.level);
       }
-    } else {
-      this.shipVy += 820 * dt; // Smooth downward gravity
+      return;
+    }
+    if (this.campaignWon) return;
+
+    if (this.pingCooldown > 0) this.pingCooldown = Math.max(0, this.pingCooldown - dt);
+    if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed && ptr.isInside) {
+      if (ptr.button === 2) this.tossDecoy();
+      else this.triggerPing();
     }
 
-    this.shipVy *= 0.975; // Aerodynamic drag
-    this.shipPos.y += this.shipVy * dt;
+    const ix = (this.moveRight ? 1 : 0) - (this.moveLeft ? 1 : 0);
+    const iy = (this.moveDown ? 1 : 0) - (this.moveUp ? 1 : 0);
+    const speed = 3.2;
+    const nx = this.playerPos.x + ix * speed * dt;
+    const ny = this.playerPos.y + iy * speed * dt;
+    if (this.isPassable(nx, this.playerPos.y)) this.playerPos.x = nx;
+    if (this.isPassable(this.playerPos.x, ny)) this.playerPos.y = ny;
 
-    // Scroll cave horizontally in endless loop
-    this.scrollSpeed = 280 + Math.min(200, (this.distance * 0.1) % 1500 * 0.1);
-    const deltaX = this.scrollSpeed * dt;
-    this.distance += deltaX;
-    this.score += Math.floor(deltaX * 0.12);
-    this.level = Math.floor(this.distance / 15000) + 1;
-
-    // Biome Change Announcements
-    const currentBiomeIdx = Math.floor(((this.distance * 0.1) % 6000) / 1500);
-    if (currentBiomeIdx !== this.lastBiomeIndex) {
-      this.lastBiomeIndex = currentBiomeIdx;
-      const b = CAVE_BIOMES[currentBiomeIdx];
-      this.screenShake = 0.4;
-      this.ctx.audio?.playPowerUp?.();
-      globalParticles.emitText(`⚡ ENTERING ${b.name}!`, 300, 300, b.lineColor, 18);
+    for (let i = this.pips.length - 1; i >= 0; i--) {
+      this.pips[i].life -= dt;
+      if (this.pips[i].life <= 0) this.pips.splice(i, 1);
     }
 
-    for (const seg of this.caveSegments) {
-      seg.x -= deltaX;
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      const r = this.rings[i];
+      r.radius += 260 * dt;
+      r.alpha = Math.max(0, 1 - r.radius / r.maxRadius);
+      if (r.radius >= r.maxRadius) this.rings.splice(i, 1);
     }
 
-    // Scroll and collect crystals
-    for (const c of this.crystals) {
-      c.x -= deltaX;
-      if (!c.collected && Math.hypot(c.x - this.shipPos.x, c.y - this.shipPos.y) < 28) {
-        c.collected = true;
-        this.score += 300;
+    for (let i = this.decoys.length - 1; i >= 0; i--) {
+      const d = this.decoys[i];
+      d.timer -= dt;
+      for (const s of this.stalkers) {
+        if (Math.hypot(s.pos.x - d.x, s.pos.y - d.y) < 7) {
+          s.target = new Vector2(d.x, d.y);
+          s.alertTimer = 2.0;
+        }
+      }
+      if (d.timer <= 0) this.decoys.splice(i, 1);
+    }
+
+    // Beacons
+    for (const b of this.beacons) {
+      if (b.revealedTimer > 0) b.revealedTimer = Math.max(0, b.revealedTimer - dt);
+      if (!b.collected && Math.hypot(this.playerPos.x - b.x, this.playerPos.y - b.y) < 0.75) {
+        b.collected = true;
+        this.score += 350;
         this.ctx.audio?.playCoin?.();
-        globalParticles.emitBurst(c.x, c.y, 16, ["#00F0FF", "#FEF08A", "#FFFFFF"], 60, 180);
-        globalParticles.emitText("+300", c.x, c.y - 16, "#00F0FF", 13);
-      }
-    }
-    this.crystals = this.crystals.filter((c) => c.x > -40);
-
-    // Continuous Endless Cave Generation
-    while (this.caveSegments[0]?.x < -this.segmentWidth) {
-      this.caveSegments.shift();
-      const last = this.caveSegments[this.caveSegments.length - 1];
-
-      // Harmonic undulating wave for organic, fair cavern paths
-      const wave = Math.sin(this.distance * 0.003) * 120 + Math.sin(this.distance * 0.008) * 60;
-      const gap = 240; // Generous, exhilarating flight gap
-      const newMid = Math.max(160, Math.min(540, 350 + wave + (Math.random() - 0.5) * 30));
-
-      const newTop = Math.max(40, newMid - gap / 2);
-      const newBottom = Math.min(660, newMid + gap / 2);
-
-      const nextX = last.x + this.segmentWidth;
-      this.caveSegments.push({
-        x: nextX,
-        topY: newTop,
-        bottomY: newBottom,
-      });
-
-      // Spawn energon crystals in cavern path
-      if (Math.random() > 0.55) {
-        this.crystals.push({
-          id: Math.random(),
-          x: nextX,
-          y: newMid + (Math.random() - 0.5) * (gap * 0.4),
-          collected: false,
-        });
+        const wp = this.gridToWorld(b.x, b.y);
+        this.ctx.particles.emitBurst(wp.x, wp.y, 18, ["#FACC15", "#FFFFFF"], 60, 180);
       }
     }
 
-    // Collision check against ceiling & floor rock surfaces
-    const activeSeg = this.caveSegments.find(
-      (s) => this.shipPos.x >= s.x && this.shipPos.x < s.x + this.segmentWidth
-    );
+    // Stalkers move toward heard acoustic pings or patrol gently
+    for (const s of this.stalkers) {
+      if (s.revealedTimer > 0) s.revealedTimer = Math.max(0, s.revealedTimer - dt);
+      if (s.alertTimer > 0) {
+        s.alertTimer -= dt;
+        if (s.target) {
+          const dx = s.target.x - s.pos.x;
+          const dy = s.target.y - s.pos.y;
+          const d = Math.hypot(dx, dy);
+          if (d > 0.2) {
+            const sx = s.pos.x + (dx / d) * s.speed * dt;
+            const sy = s.pos.y + (dy / d) * s.speed * dt;
+            if (this.isPassable(sx, s.pos.y)) s.pos.x = sx;
+            if (this.isPassable(s.pos.x, sy)) s.pos.y = sy;
+          }
+        }
+      }
 
-    if (activeSeg) {
-      if (this.shipPos.y - 12 <= activeSeg.topY || this.shipPos.y + 12 >= activeSeg.bottomY) {
-        this.gameOver = true;
-        this.screenShake = 0.8;
-        this.ctx.session.setStatus("game-over");
+      if (this.invulnTimer <= 0 && Math.hypot(s.pos.x - this.playerPos.x, s.pos.y - this.playerPos.y) < 0.65) {
+        this.hull--;
+        this.invulnTimer = 1.6;
         this.ctx.audio?.playExplosion?.();
-        globalParticles.emitBurst(this.shipPos.x, this.shipPos.y, 45, ["#EF4444", "#F59E0B", "#FFFFFF"], 120, 360);
+        if (this.hull <= 0) {
+          this.gameOver = true;
+          this.ctx.audio?.playGameOver?.();
+          this.ctx.session.endSession("lost");
+          return;
+        }
       }
     }
 
-    // Boundary containment
-    if (this.shipPos.y < 30 || this.shipPos.y > 670) {
-      this.gameOver = true;
-      this.screenShake = 0.8;
-      this.ctx.session.setStatus("game-over");
-      this.ctx.audio?.playExplosion?.();
-    }
-
-    // Update Particles
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const pt = this.particles[i];
-      pt.x += pt.vx * dt;
-      pt.y += pt.vy * dt;
-      pt.life -= dt;
-      if (pt.life <= 0) this.particles.splice(i, 1);
+    // Extraction Check
+    const allBeacons = this.beacons.every((b) => b.collected);
+    if (allBeacons && Math.hypot(this.playerPos.x - (this.exitCell.x + 0.5), this.playerPos.y - (this.exitCell.y + 0.5)) < 0.8) {
+      this.isWon = true;
+      this.stageTimer = 0;
+      this.score += 800 * this.level;
+      this.ctx.audio?.playVictory?.();
+      if (this.level >= this.maxLevels) {
+        this.campaignWon = true;
+        this.score += 1800;
+        this.ctx.session.endSession("won");
+      }
     }
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (action === "ACTION_PRIMARY" || action === "MOVE_UP" || action === "CONFIRM") {
-      this.isThrusting = isPressed;
+    if (action === "RESTART" && isPressed) {
+      this.reset();
+      return;
     }
-    if (action === "RESTART" && isPressed) this.reset();
+    if (this.isPaused || this.gameOver || this.isWon) {
+      this.moveLeft = false;
+      this.moveRight = false;
+      this.moveUp = false;
+      this.moveDown = false;
+      return;
+    }
+
+    if (action === "MOVE_LEFT") this.moveLeft = isPressed;
+    if (action === "MOVE_RIGHT") this.moveRight = isPressed;
+    if (action === "MOVE_UP") this.moveUp = isPressed;
+    if (action === "MOVE_DOWN") this.moveDown = isPressed;
+    if (action === "ACTION_PRIMARY" && isPressed) this.triggerPing();
+    if ((action === "ACTION_SECONDARY" || action === "ROTATE") && isPressed) this.tossDecoy();
   }
 
-  public pause(): void { this.isPaused = true; }
+  public pause(): void {
+    this.isPaused = true;
+    this.moveLeft = false;
+    this.moveRight = false;
+    this.moveUp = false;
+    this.moveDown = false;
+  }
+
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {
-    if (typeof window !== "undefined") {
-      if (this.boundPointerDown) window.removeEventListener("pointerdown", this.boundPointerDown);
-      if (this.boundPointerUp) window.removeEventListener("pointerup", this.boundPointerUp);
-    }
-  }
-
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
+  public getLives(): number { return this.hull; }
+
+  public getTelemetry(): HudMetric[] {
+    const collected = this.beacons.filter((b) => b.collected).length;
+    return [
+      { label: "TRENCH", value: `${this.level}/${this.maxLevels}`, accent: "cyan" },
+      { label: "BEACONS", value: `${collected}/${this.beacons.length}`, accent: "yellow" },
+      { label: "DECOYS", value: this.decoyCount, accent: "green" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
-    const ctx2d = (pr as any).getContext?.() as CanvasRenderingContext2D | undefined;
-    const w = pr.getWidth();
-    const h = pr.getHeight();
+    const w = renderer.getWidth();
+    const h = renderer.getHeight();
+    pr.clear("#02040A");
 
-    pr.save();
-    if (this.screenShake > 0) {
-      const sx = (Math.random() - 0.5) * this.screenShake * 12;
-      const sy = (Math.random() - 0.5) * this.screenShake * 12;
-      pr.translate(sx, sy);
+    // Phosphor Revealed Walls
+    for (const pip of this.pips) {
+      const alpha = Math.max(0.08, Math.min(0.85, pip.life / 4.5));
+      const wx = this.offX + pip.x * this.cellSize;
+      const wy = this.offY + pip.y * this.cellSize;
+      pr.drawRect(wx + 2, wy + 2, this.cellSize - 4, this.cellSize - 4, `rgba(0, 240, 255, ${alpha})`, false);
     }
 
-    const biome = this.getCurrentBiome();
-
-    // 1. Dynamic Endless Cavern Gradient Background
-    if (ctx2d) {
-      const bgGrad = ctx2d.createLinearGradient(0, 0, 0, h);
-      bgGrad.addColorStop(0, biome.bgGradTop);
-      bgGrad.addColorStop(0.5, biome.bgGradMid);
-      bgGrad.addColorStop(1, biome.bgGradBot);
-      ctx2d.fillStyle = bgGrad;
-      ctx2d.fillRect(0, 0, w, h);
-    } else {
-      pr.clear("#050614");
+    for (const r of this.rings) {
+      pr.drawCircle(r.x, r.y, r.radius, `rgba(0, 240, 255, ${r.alpha * 0.7})`, false);
     }
 
-    // Parallax Cavern Matrix Grid
-    pr.drawGrid(8, 10, 60, "rgba(255, 255, 255, 0.03)", -(this.distance * 0.3) % 60, 0);
-
-    // 2. High-Detail Cavern Rock Formations
-    for (let i = 0; i < this.caveSegments.length - 1; i++) {
-      const s1 = this.caveSegments[i];
-      const s2 = this.caveSegments[i + 1];
-
-      // Top Ceiling Rock
-      pr.drawRect(s1.x, 0, s2.x - s1.x + 1, s1.topY, biome.rockColor, true);
-      pr.drawLine(s1.x, s1.topY, s2.x, s2.topY, biome.lineColor, 2.5);
-      pr.drawLine(s1.x, s1.topY - 3, s2.x, s2.topY - 3, "rgba(255, 255, 255, 0.2)", 1);
-
-      // Bottom Floor Rock
-      pr.drawRect(s1.x, s1.bottomY, s2.x - s1.x + 1, h - s1.bottomY, biome.rockColor, true);
-      pr.drawLine(s1.x, s1.bottomY, s2.x, s2.bottomY, biome.lineColor, 2.5);
-      pr.drawLine(s1.x, s1.bottomY + 3, s2.x, s2.bottomY + 3, "rgba(255, 255, 255, 0.2)", 1);
+    for (const d of this.decoys) {
+      const wp = this.gridToWorld(d.x, d.y);
+      pr.drawCircle(wp.x, wp.y, 7, "#34D399", true);
     }
 
-    // 3. Glowing Energon Crystals
-    for (const c of this.crystals) {
-      if (c.collected) continue;
-      const pulse = Math.sin(this.animTime * 6 + c.id) * 3;
-      pr.drawCircle(c.x, c.y, 10 + pulse, "rgba(255, 255, 255, 0.2)", true);
-      pr.drawCircle(c.x, c.y, 6, biome.crystalColor, true);
-      pr.drawCircle(c.x, c.y, 3, "#FFFFFF", true);
+    for (const b of this.beacons) {
+      if (b.collected || b.revealedTimer <= 0) continue;
+      const wp = this.gridToWorld(b.x, b.y);
+      pr.drawCircle(wp.x, wp.y, 9, "#FACC15", true);
     }
 
-    // 4. Exhaust Particles
-    for (const pt of this.particles) {
-      const alpha = pt.life / pt.maxLife;
-      pr.drawCircle(pt.x, pt.y, 2.5 * alpha, pt.color, true);
+    for (const s of this.stalkers) {
+      if (s.revealedTimer <= 0 && Math.hypot(s.pos.x - this.playerPos.x, s.pos.y - this.playerPos.y) > 2.2) continue;
+      const wp = this.gridToWorld(s.pos.x, s.pos.y);
+      pr.drawCircle(wp.x, wp.y, 11, "#EF4444", true);
     }
 
-    // 5. Interceptor Spaceship Sprite
-    const sx = this.shipPos.x;
-    const sy = this.shipPos.y;
+    if (this.beacons.every((b) => b.collected)) {
+      const ep = this.gridToWorld(this.exitCell.x + 0.5, this.exitCell.y + 0.5);
+      pr.drawRect(ep.x - 14, ep.y - 14, 28, 28, "#22C55E", false);
+    }
 
-    const pitchAngle = -Math.PI / 2 + Math.max(-0.4, Math.min(0.4, this.shipVy * 0.0006));
+    const pp = this.gridToWorld(this.playerPos.x, this.playerPos.y);
+    pr.drawCircle(pp.x, pp.y, 10, "#38BDF8", true);
+    pr.drawCircle(pp.x, pp.y, 4, "#FFFFFF", true);
 
-    // Render Clean Spaceship
-    drawSpaceshipSprite(
-      pr,
-      sx,
-      sy,
-      28,
-      pitchAngle,
-      "#00F0FF"
-    );
+    this.ctx.particles.render(pr);
 
-    // Particle Bursts
-    globalParticles.render(pr);
-
-    pr.restore();
-
-    // 6. Top Cyber HUD
-    pr.drawRect(12, 12, w - 24, 44, "rgba(8, 14, 28, 0.94)", true);
-    pr.drawRect(12, 12, w - 24, 44, biome.lineColor, false);
-
-    pr.drawText(`DISTANCE: ${Math.floor(this.distance / 10)}M`, 24, 28, { size: 14, color: "#FFD84D", font: "monospace" });
-    pr.drawText(`${biome.name}`, w / 2, 28, { size: 11, color: biome.lineColor, align: "center", font: "monospace" });
-    pr.drawText(`SCORE: ${this.score}`, w - 24, 28, { size: 13, color: "#34D399", align: "right", font: "monospace" });
-
-    // Controls Legend (Bottom-Left)
-    pr.drawRect(16, h - 34, 320, 20, "rgba(8, 14, 28, 0.9)", true);
-    pr.drawText("[HOLD SPACE / CLICK: THRUST UP  •  RELEASE: GLIDE  •  R: RETRY]", 176, h - 20, {
-      size: 7.2,
-      color: "#CBD5E1",
-      align: "center",
-      font: "monospace",
+    pr.drawRect(12, 12, w - 24, 42, "rgba(8, 14, 28, 0.94)", true);
+    const got = this.beacons.filter((b) => b.collected).length;
+    pr.drawText(`SONAR ECHO • TRENCH ${this.level}/${this.maxLevels}`, 24, 38, { size: 12, color: "#00F0FF", font: "monospace" });
+    pr.drawText(`BEACONS ${got}/${this.beacons.length} • DECOY ${this.decoyCount} • HP ${"♥".repeat(Math.max(0, this.hull))}`, w - 24, 38, {
+      size: 11, color: "#FACC15", align: "right", font: "monospace",
     });
 
-    // Game Over Overlay
-    if (this.gameOver) {
-      pr.drawRect(0, h / 2 - 50, w, 100, "rgba(8, 14, 28, 0.96)", true);
-      pr.drawRect(0, h / 2 - 50, w, 100, "#EF4444", false);
-      pr.drawText("HULL CRUSHED — ESCAPE FAILED", w / 2, h / 2 - 12, { size: 18, color: "#EF4444", align: "center", font: "monospace" });
-      pr.drawText("PRESS [SPACE] OR [R] TO FLY AGAIN", w / 2, h / 2 + 18, { size: 12, color: "#CBD5E1", align: "center", font: "monospace" });
+    pr.drawText("[WASD: SWIM  •  SPACE/CLICK: SONAR PING  •  X: TOSS DECOY]", w / 2, h - 16, {
+      size: 9, color: "#94A3B8", align: "center", font: "monospace",
+    });
+
+    if (this.gameOver || this.campaignWon) {
+      pr.drawRect(0, h / 2 - 48, w, 96, "rgba(8, 14, 28, 0.96)", true);
+      pr.drawRect(0, h / 2 - 48, w, 96, this.campaignWon ? "#22C55E" : "#EF4444", false);
+      pr.drawText(this.campaignWon ? "ALL ABYSSAL TRENCHES MAPPED!" : "SUBMERSIBLE CRUSHED BY STALKER", w / 2, h / 2 - 10, {
+        size: 18, color: this.campaignWon ? "#22C55E" : "#EF4444", align: "center", font: "monospace",
+      });
+      pr.drawText("PRESS [R] TO DIVE AGAIN", w / 2, h / 2 + 20, { size: 12, color: "#CBD5E1", align: "center", font: "monospace" });
     }
   }
 }
+
+export const CaveEscapeGame = SonarEchoGame;

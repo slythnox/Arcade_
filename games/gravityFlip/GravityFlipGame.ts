@@ -2,9 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
-import { drawGravityRunner } from "./gravityRunnerSprite";
+import type { GameAction, HudMetric } from "../../core/types/game";
 
 interface Obstacle {
   id: number;
@@ -16,7 +14,7 @@ interface Obstacle {
   type: "spike" | "laser_gate" | "barrier";
 }
 
-interface Particle {
+interface TrailParticle {
   x: number;
   y: number;
   vx: number;
@@ -28,59 +26,45 @@ interface Particle {
 
 export class GravityFlipGame implements GameInstance {
   private ctx!: GameContext;
+  private nextObsId = 1;
 
-  private playerX: number = 120;
-  private playerY: number = 550;
-  private playerVy: number = 0;
-  private gravityDir: number = 1; // 1 = down (floor), -1 = up (ceiling)
-  private isGrounded: boolean = true;
-  private rotationAngle: number = 0;
+  private playerX = 120;
+  private playerY = 534;
+  private playerVy = 0;
+  private gravityDir = 1;
+  private isGrounded = true;
+  private rotationAngle = 0;
 
-  private speed: number = 420;
-  private maxSpeed: number = 780;
+  private speed = 420;
+  private readonly maxSpeed = 780;
   private obstacles: Obstacle[] = [];
-  private particles: Particle[] = [];
+  private trailParticles: TrailParticle[] = [];
 
-  private spawnTimer: number = 0;
-  private score: number = 0;
-  private flipsCount: number = 0;
-  private multiplier: number = 1;
+  private nextChamberX = 640;
+  private score = 0;
+  private flipsCount = 0;
+  private multiplier = 1;
 
-  private gameOver: boolean = false;
-  private isPaused: boolean = false;
-  private time: number = 0;
-  private flipFlash: number = 0;
-  private screenShake: number = 0;
+  private gameOver = false;
+  private isPaused = false;
+  private time = 0;
+  private flipFlash = 0;
+  private screenShake = 0;
 
-  // Track Boundaries
-  private readonly floorY: number = 560;
-  private readonly ceilY: number = 130;
-
-  private boundPointerDown?: (e: MouseEvent | PointerEvent) => void;
+  private readonly floorY = 560;
+  private readonly ceilY = 130;
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
     this.reset();
-    this.attachPointerControls();
-  }
-
-  private attachPointerControls(): void {
-    const canvas = (this.ctx.renderer as PixelRenderer).getContext?.()?.canvas;
-    if (!canvas) return;
-
-    this.boundPointerDown = (e: MouseEvent | PointerEvent) => {
-      if (e.button === 0) {
-        this.flipGravity();
-      }
-    };
-
-    canvas.addEventListener("pointerdown", this.boundPointerDown);
   }
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
+    this.ctx.particles.clear();
+    this.nextObsId = 1;
     this.playerX = 120;
-    this.playerY = this.floorY - 24;
+    this.playerY = this.floorY - 26;
     this.playerVy = 0;
     this.gravityDir = 1;
     this.isGrounded = true;
@@ -88,8 +72,8 @@ export class GravityFlipGame implements GameInstance {
 
     this.speed = 420;
     this.obstacles = [];
-    this.particles = [];
-    this.spawnTimer = 0;
+    this.trailParticles = [];
+    this.nextChamberX = 620;
     this.score = 0;
     this.flipsCount = 0;
     this.multiplier = 1;
@@ -109,234 +93,294 @@ export class GravityFlipGame implements GameInstance {
     this.flipFlash = 0.3;
     this.screenShake = 0.25;
     this.flipsCount++;
-    this.score += 50;
-
+    this.multiplier = Math.min(4, 1 + Math.floor(this.flipsCount / 10));
+    this.score += 50 * this.multiplier;
     this.ctx.audio?.playRotate?.();
 
-    // Emit Gravity Warp Ring & Sparks
-    globalParticles.emitBurst(this.playerX + 12, this.playerY + 12, 16, ["#00F0FF", "#38BDF8", "#FFFFFF"], 60, 200);
-    globalParticles.emitText("GRAVITY INVERT!", this.playerX + 12, this.playerY - 20 * this.gravityDir, "#00F0FF", 12);
+    this.ctx.particles.emitBurst(this.playerX + 12, this.playerY + 12, 16, ["#00F0FF", "#38BDF8", "#FFFFFF"], 60, 200);
+    this.ctx.particles.emitText("INVERT!", this.playerX + 12, this.playerY - 18 * this.gravityDir, "#00F0FF", 12);
+  }
+
+  private spawnValidatedChamber(): void {
+    // Guaranteed minimum gap >= speed * flightTime (approx 0.56s + safety margin)
+    const minSpacing = Math.max(260, this.speed * 0.68);
+    const pattern = Math.floor(this.ctx.random.next() * 4);
+    const x0 = Math.max(640, this.nextChamberX);
+
+    if (pattern === 0) {
+      // Floor spike followed by ceiling spike at safe flip spacing
+      this.obstacles.push({
+        id: this.nextObsId++,
+        x: x0,
+        y: this.floorY - 56,
+        width: 34,
+        height: 56,
+        isCeiling: false,
+        type: "spike",
+      });
+      this.obstacles.push({
+        id: this.nextObsId++,
+        x: x0 + minSpacing,
+        y: this.ceilY,
+        width: 34,
+        height: 56,
+        isCeiling: true,
+        type: "spike",
+      });
+      this.nextChamberX = x0 + minSpacing * 2;
+    } else if (pattern === 1) {
+      // Laser gate on floor or ceiling
+      const isCeiling = this.ctx.random.next() < 0.5;
+      const h = 76;
+      this.obstacles.push({
+        id: this.nextObsId++,
+        x: x0,
+        y: isCeiling ? this.ceilY : this.floorY - h,
+        width: 26,
+        height: h,
+        isCeiling,
+        type: "laser_gate",
+      });
+      this.nextChamberX = x0 + minSpacing;
+    } else if (pattern === 2) {
+      // Twin staggered barrier blocks on same lane
+      const isCeiling = this.ctx.random.next() < 0.5;
+      const h = 58;
+      this.obstacles.push({
+        id: this.nextObsId++,
+        x: x0,
+        y: isCeiling ? this.ceilY : this.floorY - h,
+        width: 28,
+        height: h,
+        isCeiling,
+        type: "barrier",
+      });
+      this.nextChamberX = x0 + minSpacing * 1.1;
+    } else {
+      // Rhythm double alternation
+      this.obstacles.push({
+        id: this.nextObsId++,
+        x: x0,
+        y: this.floorY - 62,
+        width: 32,
+        height: 62,
+        isCeiling: false,
+        type: "spike",
+      });
+      this.obstacles.push({
+        id: this.nextObsId++,
+        x: x0 + minSpacing,
+        y: this.ceilY,
+        width: 26,
+        height: 70,
+        isCeiling: true,
+        type: "laser_gate",
+      });
+      this.nextChamberX = x0 + minSpacing * 2.05;
+    }
+  }
+
+  private checkTriangleHit(
+    px: number,
+    py: number,
+    pw: number,
+    ph: number,
+    obs: Obstacle
+  ): boolean {
+    if (obs.type !== "spike") {
+      return px + pw > obs.x && px < obs.x + obs.width && py + ph > obs.y && py < obs.y + obs.height;
+    }
+    // Tapered triangular spike collision: width narrows linearly toward the tip
+    if (px + pw <= obs.x || px >= obs.x + obs.width || py + ph <= obs.y || py >= obs.y + obs.height) {
+      return false;
+    }
+    const sampleY = obs.isCeiling ? Math.min(obs.y + obs.height, py) : Math.max(obs.y, py + ph);
+    const norm = obs.isCeiling
+      ? 1 - Math.max(0, Math.min(1, (sampleY - obs.y) / obs.height))
+      : Math.max(0, Math.min(1, (sampleY - obs.y) / obs.height));
+    const halfSpan = (obs.width * 0.45) * norm + 3;
+    const cx = obs.x + obs.width / 2;
+    return px + pw > cx - halfSpan && px < cx + halfSpan;
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
     if (this.gameOver || this.isPaused) return;
 
     this.time += dt;
-    if (this.flipFlash > 0) this.flipFlash -= dt * 2;
-    if (this.screenShake > 0) this.screenShake -= dt * 3;
+    if (this.flipFlash > 0) this.flipFlash = Math.max(0, this.flipFlash - dt * 2);
+    if (this.screenShake > 0) this.screenShake = Math.max(0, this.screenShake - dt * 3);
 
-    // Running Sparks / Footstep Dust
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed && ptr.isInside) {
+      this.flipGravity();
+    }
+
     if (this.isGrounded) {
-      if (Math.random() < 0.35) {
-        this.particles.push({
-          x: this.playerX + (this.gravityDir === 1 ? 4 : 4),
+      this.rotationAngle = 0;
+      if (this.ctx.random.next() < 0.35) {
+        this.trailParticles.push({
+          x: this.playerX + 4,
           y: this.gravityDir === 1 ? this.floorY : this.ceilY,
-          vx: -this.speed * 0.4 + (Math.random() - 0.5) * 60,
-          vy: -this.gravityDir * (20 + Math.random() * 40),
+          vx: -this.speed * 0.4 + (this.ctx.random.next() - 0.5) * 60,
+          vy: -this.gravityDir * (20 + this.ctx.random.next() * 40),
           life: 0.35,
           maxLife: 0.35,
           color: "#34D399",
         });
       }
     } else {
-      // Mid-Air Inversion Trail
-      this.particles.push({
+      this.rotationAngle += this.gravityDir * dt * 10;
+      this.trailParticles.push({
         x: this.playerX + 10,
         y: this.playerY + 12,
         vx: -this.speed * 0.5,
-        vy: (Math.random() - 0.5) * 40,
+        vy: (this.ctx.random.next() - 0.5) * 40,
         life: 0.3,
         maxLife: 0.3,
         color: "#00F0FF",
       });
     }
 
-    // Update Particles
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
+    for (let i = this.trailParticles.length - 1; i >= 0; i--) {
+      const p = this.trailParticles[i];
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.life -= dt;
-      if (p.life <= 0) this.particles.splice(i, 1);
+      if (p.life <= 0) this.trailParticles.splice(i, 1);
     }
 
-    // Gravity Physics
     const gravityForce = 2400 * this.gravityDir;
     this.playerVy += gravityForce * dt;
     this.playerY += this.playerVy * dt;
 
-    // Floor & Ceiling Landing
     if (this.gravityDir === 1 && this.playerY >= this.floorY - 26) {
       this.playerY = this.floorY - 26;
       this.playerVy = 0;
       if (!this.isGrounded) {
-        // Landing Impact
         this.isGrounded = true;
-        globalParticles.emitBurst(this.playerX + 12, this.floorY, 8, ["#34D399", "#FFFFFF"], 30, 90);
+        this.ctx.particles.emitBurst(this.playerX + 12, this.floorY, 8, ["#34D399", "#FFFFFF"], 30, 90);
       }
     } else if (this.gravityDir === -1 && this.playerY <= this.ceilY + 2) {
       this.playerY = this.ceilY + 2;
       this.playerVy = 0;
       if (!this.isGrounded) {
-        // Ceiling Landing Impact
         this.isGrounded = true;
-        globalParticles.emitBurst(this.playerX + 12, this.ceilY, 8, ["#34D399", "#FFFFFF"], 30, 90);
+        this.ctx.particles.emitBurst(this.playerX + 12, this.ceilY, 8, ["#34D399", "#FFFFFF"], 30, 90);
       }
     } else {
       this.isGrounded = false;
     }
 
-    // Spawn Obstacles (Scaling dynamic rate)
-    this.spawnTimer += dt;
-    const spawnRate = Math.max(0.65, 1.4 - (this.speed - 420) / 1200);
-    if (this.spawnTimer >= spawnRate) {
-      this.spawnTimer = 0;
-      const isCeiling = Math.random() < 0.5;
-      const typeRand = Math.random();
-      const type = typeRand > 0.5 ? "spike" : typeRand > 0.25 ? "laser_gate" : "barrier";
-      const h = type === "spike" ? 44 + Math.random() * 32 : type === "laser_gate" ? 75 : 55;
-
-      this.obstacles.push({
-        id: Math.random(),
-        x: 640,
-        y: isCeiling ? this.ceilY : this.floorY - h,
-        width: type === "spike" ? 34 : 26,
-        height: h,
-        isCeiling,
-        type,
-      });
+    this.nextChamberX -= this.speed * dt;
+    if (this.nextChamberX <= 660) {
+      this.spawnValidatedChamber();
     }
 
-    // Update Obstacles & Collision Check
-    const playerBox = {
-      x: this.playerX + 6,
-      y: this.playerY + 4,
-      w: 18,
-      h: 22,
-    };
+    const px = this.playerX + 6;
+    const py = this.playerY + 3;
+    const pw = 16;
+    const ph = 20;
 
     for (let i = this.obstacles.length - 1; i >= 0; i--) {
       const obs = this.obstacles[i];
       obs.x -= this.speed * dt;
-
       if (obs.x < -60) {
         this.obstacles.splice(i, 1);
         this.score += 150;
         continue;
       }
 
-      // Collision Detection
-      if (
-        playerBox.x + playerBox.w > obs.x &&
-        playerBox.x < obs.x + obs.width &&
-        playerBox.y + playerBox.h > obs.y &&
-        playerBox.y < obs.y + obs.height
-      ) {
+      if (this.checkTriangleHit(px, py, pw, ph, obs)) {
         this.gameOver = true;
         this.screenShake = 0.8;
-        this.ctx.session.setStatus("game-over");
         this.ctx.audio?.playExplosion?.();
-        globalParticles.emitBurst(this.playerX + 12, this.playerY + 12, 40, ["#EF4444", "#F59E0B", "#FFFFFF"], 120, 360);
+        this.ctx.particles.emitBurst(this.playerX + 12, this.playerY + 12, 40, ["#EF4444", "#F59E0B", "#FFFFFF"], 120, 360);
+        this.ctx.session.endSession("lost");
+        break;
       }
     }
 
-    // Score & Speed Progression
     this.score += Math.round(dt * (this.speed * 0.25));
     this.speed = Math.min(this.maxSpeed, this.speed + dt * 6.5);
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (
-      (action === "ACTION_PRIMARY" ||
-        action === "MOVE_UP" ||
-        action === "MOVE_DOWN" ||
-        action === "CONFIRM") &&
-      isPressed
-    ) {
+    if (!isPressed || this.isPaused) return;
+    if (action === "RESTART") {
+      this.reset();
+      return;
+    }
+    if (this.gameOver) return;
+
+    if (action === "ACTION_PRIMARY" || action === "MOVE_UP" || action === "MOVE_DOWN" || action === "CONFIRM") {
       this.flipGravity();
     }
-    if (action === "RESTART" && isPressed) this.reset();
   }
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {
-    if (this.boundPointerDown) {
-      const canvas = (this.ctx.renderer as PixelRenderer).getContext?.()?.canvas;
-      canvas?.removeEventListener("pointerdown", this.boundPointerDown);
-    }
-  }
-
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return Math.floor(this.speed / 100); }
 
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "SPEED", value: `${Math.round(this.speed)}`, accent: "cyan" },
+      { label: "FLIPS", value: this.flipsCount, accent: "yellow" },
+      { label: "MULT", value: `${this.multiplier}x`, accent: "green" },
+    ];
+  }
+
+  private drawCustomRunner(pr: PixelRenderer): void {
+    const cx = this.playerX + 12;
+    const cy = this.playerY + 13;
+    const stride = this.isGrounded ? Math.sin(this.time * 22) * 5 : 0;
+    pr.save();
+    pr.translate(cx, cy);
+    pr.scale(1, this.gravityDir);
+
+    // Energy scarf ribbon trailing behind visor
+    pr.drawRect(-18, -8, 12, 4, "#00F0FF", true);
+    // Core torso + cyan visor
+    pr.drawRect(-7, -10, 14, 16, "#E2E8F0", true);
+    pr.drawRect(0, -8, 8, 5, "#00F0FF", true);
+    // Articulated thruster boots
+    pr.drawRect(-6 + stride, 6, 5, 7, "#34D399", true);
+    pr.drawRect(2 - stride, 6, 5, 7, "#34D399", true);
+    pr.restore();
+  }
+
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
-    const ctx2d = (pr as any).getContext?.() as CanvasRenderingContext2D | undefined;
+    const ctx2d = pr.getContext?.() as CanvasRenderingContext2D | null;
     const w = pr.getWidth();
     const h = pr.getHeight();
 
     pr.save();
     if (this.screenShake > 0) {
-      const sx = (Math.random() - 0.5) * this.screenShake * 12;
-      const sy = (Math.random() - 0.5) * this.screenShake * 12;
-      pr.translate(sx, sy);
+      pr.translate(Math.sin(this.time * 90) * this.screenShake * 6, Math.cos(this.time * 80) * this.screenShake * 6);
     }
 
-    // 1. Futuristic Cyber Runner Gradient Background
-    if (ctx2d) {
-      const bgGrad = ctx2d.createLinearGradient(0, 0, 0, h);
-      bgGrad.addColorStop(0, "#08061C");
-      bgGrad.addColorStop(0.5, "#130E30");
-      bgGrad.addColorStop(1, "#09061F");
-      ctx2d.fillStyle = bgGrad;
-      ctx2d.fillRect(0, 0, w, h);
-    } else {
-      pr.clear("#08061C");
-    }
-
-    // Holographic Parallax Grid
+    pr.clear("#08061C");
     pr.drawGrid(8, 10, 60, "rgba(99, 102, 241, 0.06)", (this.time * this.speed * 0.3) % 60, 0);
 
-    // Parallax Cyber Speed-Lines
-    for (let i = 0; i < 15; i++) {
-      const lineX = ((this.time * 600 + i * 48) % (w + 100)) - 50;
-      const lineY = 160 + (i * 26) % 360;
-      pr.drawLine(w - lineX, lineY, w - lineX - 40, lineY, "rgba(0, 240, 255, 0.12)", 1.5);
-    }
-
-    // 2. Gravity Inversion Flash Aura
     if (this.flipFlash > 0) {
-      pr.drawRect(0, 0, w, h, `rgba(0, 240, 255, ${this.flipFlash * 0.4})`, true);
-      pr.drawRect(0, 0, w, h, "#00F0FF", false);
+      pr.drawRect(0, 0, w, h, `rgba(0, 240, 255, ${this.flipFlash * 0.35})`, true);
     }
 
-    // 3. Top Ceiling & Bottom Floor Magnetic Neon Rails
     const railOffset = (this.time * this.speed) % 40;
-
-    // Floor Magnetic Rail
     pr.drawRect(0, this.floorY, w, 140, "#0F172A", true);
     pr.drawRect(0, this.floorY, w, 6, "#34D399", true);
-    pr.drawRect(0, this.floorY + 6, w, 2, "#10B981", true);
-    for (let rx = -railOffset; rx < w; rx += 40) {
-      pr.drawRect(rx, this.floorY + 8, 18, 4, "#065F46", true);
-      pr.drawRect(rx + 4, this.floorY + 2, 8, 3, "#FEF08A", true);
-    }
-
-    // Ceiling Magnetic Rail
     pr.drawRect(0, 0, w, this.ceilY, "#0F172A", true);
     pr.drawRect(0, this.ceilY - 6, w, 6, "#34D399", true);
-    pr.drawRect(0, this.ceilY - 8, w, 2, "#10B981", true);
     for (let rx = -railOffset; rx < w; rx += 40) {
-      pr.drawRect(rx, this.ceilY - 12, 18, 4, "#065F46", true);
+      pr.drawRect(rx + 4, this.floorY + 2, 8, 3, "#FEF08A", true);
       pr.drawRect(rx + 4, this.ceilY - 5, 8, 3, "#FEF08A", true);
     }
 
-    // 4. Obstacles (Spikes, Laser Gates, Plasma Barriers)
     for (const obs of this.obstacles) {
       if (obs.type === "spike") {
-        // Neon Crimson Danger Spikes
         if (ctx2d) {
           ctx2d.fillStyle = "#EF4444";
           ctx2d.beginPath();
@@ -351,88 +395,41 @@ export class GravityFlipGame implements GameInstance {
           }
           ctx2d.closePath();
           ctx2d.fill();
-
-          // Highlight Core
-          ctx2d.fillStyle = "#FEF08A";
-          ctx2d.beginPath();
-          if (obs.isCeiling) {
-            ctx2d.moveTo(obs.x + 8, obs.y);
-            ctx2d.lineTo(obs.x + obs.width - 8, obs.y);
-            ctx2d.lineTo(obs.x + obs.width / 2, obs.y + obs.height - 10);
-          } else {
-            ctx2d.moveTo(obs.x + obs.width / 2, obs.y + 10);
-            ctx2d.lineTo(obs.x + obs.width - 8, obs.y + obs.height);
-            ctx2d.lineTo(obs.x + 8, obs.y + obs.height);
-          }
-          ctx2d.closePath();
-          ctx2d.fill();
+        } else {
+          pr.drawRect(obs.x, obs.y, obs.width, obs.height, "#EF4444", true);
         }
       } else if (obs.type === "laser_gate") {
-        // High-Voltage Laser Gate
         pr.drawRect(obs.x, obs.y, obs.width, obs.height, "rgba(239, 68, 68, 0.25)", true);
         pr.drawRect(obs.x + 4, obs.y, obs.width - 8, obs.height, "#F43F5E", true);
         pr.drawRect(obs.x + 8, obs.y, obs.width - 16, obs.height, "#FFFFFF", true);
-        // Emitter Nodes
-        pr.drawCircle(obs.x + obs.width / 2, obs.y, 7, "#38BDF8", true);
-        pr.drawCircle(obs.x + obs.width / 2, obs.y + obs.height, 7, "#38BDF8", true);
       } else {
-        // Magnetic Flux Barrier Block
         pr.drawRect(obs.x, obs.y, obs.width, obs.height, "#1E1B4B", true);
         pr.drawRect(obs.x, obs.y, obs.width, obs.height, "#A855F7", false);
-        pr.drawRect(obs.x + 4, obs.y + 4, obs.width - 8, obs.height - 8, "#C084FC", true);
       }
     }
 
-    // 5. Running Sparks & Trail Particles
-    for (const p of this.particles) {
-      const alpha = p.life / p.maxLife;
-      pr.drawCircle(p.x, p.y, 3 * alpha, p.color, true);
+    for (const p of this.trailParticles) {
+      pr.drawCircle(p.x, p.y, 3 * (p.life / p.maxLife), p.color, true);
     }
 
-    // 6. Player Character (Exact match to user's pixel reference)
-    drawGravityRunner(
-      pr,
-      this.playerX + 12,
-      this.playerY + 12,
-      this.gravityDir,
-      this.time,
-      this.isGrounded,
-      2.4
-    );
-
-    // Particle Bursts
-    globalParticles.render(pr);
-
+    this.drawCustomRunner(pr);
+    this.ctx.particles.render(pr);
     pr.restore();
 
-    // 7. Top Cyber HUD
-    pr.drawRect(12, 12, w - 24, 44, "rgba(8, 14, 28, 0.94)", true);
-    pr.drawRect(12, 12, w - 24, 44, "#34D399", false);
-
-    pr.drawText(`DISTANCE: ${this.score} M`, 24, 28, { size: 13, color: "#FFD84D", font: "monospace" });
+    pr.drawRect(12, 12, w - 24, 42, "rgba(8, 14, 28, 0.94)", true);
+    pr.drawRect(12, 12, w - 24, 42, "#34D399", false);
+    pr.drawText(`DISTANCE: ${this.score}M`, 24, 28, { size: 13, color: "#FFD84D", font: "monospace" });
     pr.drawText(`FLIPS: ${this.flipsCount}`, w / 2, 28, { size: 12, color: "#00F0FF", align: "center", font: "monospace" });
-    pr.drawText(`VELOCITY: ${Math.round(this.speed)} KM/H`, w - 24, 28, { size: 13, color: "#34D399", align: "right", font: "monospace" });
+    pr.drawText(`${Math.round(this.speed)} PX/S`, w - 24, 28, { size: 13, color: "#34D399", align: "right", font: "monospace" });
 
-    // Speedometer Gauge (Right side bar)
-    const speedPct = Math.min(1, (this.speed - 420) / (this.maxSpeed - 420));
-    pr.drawRect(w - 18, 150, 6, 380, "#0F172A", true);
-    pr.drawRect(w - 18, 530 - 380 * speedPct, 6, 380 * speedPct, "#00F0FF", true);
+    pr.drawRect(16, h - 28, 300, 18, "rgba(8, 14, 28, 0.9)", true);
+    pr.drawText("[CLICK / SPACE: INVERT GRAVITY  •  R: RETRY]", 166, h - 15, { size: 8, color: "#CBD5E1", align: "center", font: "monospace" });
 
-    // Controls Legend (Bottom-Left)
-    pr.drawRect(16, h - 34, 300, 20, "rgba(8, 14, 28, 0.9)", true);
-    pr.drawText("[CLICK / SPACE: INVERT GRAVITY  •  R: RETRY]", 166, h - 20, {
-      size: 8,
-      color: "#CBD5E1",
-      align: "center",
-      font: "monospace",
-    });
-
-    // Game Over Overlay
     if (this.gameOver) {
-      pr.drawRect(0, h / 2 - 50, w, 100, "rgba(8, 14, 28, 0.96)", true);
-      pr.drawRect(0, h / 2 - 50, w, 100, "#EF4444", false);
+      pr.drawRect(0, h / 2 - 48, w, 96, "rgba(8, 14, 28, 0.96)", true);
+      pr.drawRect(0, h / 2 - 48, w, 96, "#EF4444", false);
       pr.drawText("POLARITY COLLISION — RUN TERMINATED", w / 2, h / 2 - 12, { size: 18, color: "#EF4444", align: "center", font: "monospace" });
-      pr.drawText("PRESS [SPACE] OR [R] TO RETRY RUN", w / 2, h / 2 + 18, { size: 12, color: "#CBD5E1", align: "center", font: "monospace" });
+      pr.drawText("PRESS [R] TO RETRY RUN", w / 2, h / 2 + 18, { size: 12, color: "#CBD5E1", align: "center", font: "monospace" });
     }
   }
 }

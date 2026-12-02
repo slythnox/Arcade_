@@ -39,7 +39,8 @@ export class HotlapPhysics {
     params: PhysicsParams,
     dt: number,
     skidBuffer: SkidMark[],
-    smokeBuffer: SmokeParticle[]
+    smokeBuffer: SmokeParticle[],
+    nextRand: () => number = () => 0.5
   ): void {
     // 1. Heading & Lateral Unit Vectors
     const forward = new Vector2(Math.cos(car.angle), Math.sin(car.angle));
@@ -132,14 +133,14 @@ export class HotlapPhysics {
       }
 
       // Emit tire smoke particles
-      if (smokeBuffer.length < 120 && Math.random() < 0.45) {
-        const emitPos = Math.random() < 0.5 ? rearLeft : rearRight;
+      if (smokeBuffer.length < 120 && nextRand() < 0.45) {
+        const emitPos = nextRand() < 0.5 ? rearLeft : rearRight;
         smokeBuffer.push({
-          x: emitPos.x + (Math.random() - 0.5) * 4,
-          y: emitPos.y + (Math.random() - 0.5) * 4,
-          vx: -forward.x * 20 + (Math.random() - 0.5) * 15,
-          vy: -forward.y * 20 + (Math.random() - 0.5) * 15,
-          size: 2 + Math.random() * 4,
+          x: emitPos.x + (nextRand() - 0.5) * 4,
+          y: emitPos.y + (nextRand() - 0.5) * 4,
+          vx: -forward.x * 20 + (nextRand() - 0.5) * 15,
+          vy: -forward.y * 20 + (nextRand() - 0.5) * 15,
+          size: 2 + nextRand() * 4,
           alpha: 0.65,
           color: car.isOnGrass ? "#8da84a" : "#d0d4dc",
         });

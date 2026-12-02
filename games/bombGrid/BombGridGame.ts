@@ -2,7 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 
 export class BombGridGame implements GameInstance {
   private ctx!: GameContext;
@@ -29,6 +29,7 @@ export class BombGridGame implements GameInstance {
   }
 
   public reset(seed?: number): void {
+    if (seed !== undefined) this.ctx.random.reset(seed);
     this.score = 0;
     this.level = 1;
     this.lives = 3;
@@ -36,6 +37,7 @@ export class BombGridGame implements GameInstance {
     this.isPaused = false;
     this.time = 0;
     this.player = { x: 1, y: 1, maxBombs: 1, blastRange: 2, dir: 2 };
+    this.ctx.particles.clear();
     this.loadLevel();
   }
   
@@ -57,7 +59,7 @@ export class BombGridGame implements GameInstance {
           row.push(1);
         } else {
           if (x < 3 && y < 3) row.push(0);
-          else row.push(Math.random() < 0.5 ? 2 : 0);
+          else row.push(this.ctx.random.next() < 0.5 ? 2 : 0);
         }
       }
       this.grid.push(row);
@@ -66,16 +68,20 @@ export class BombGridGame implements GameInstance {
     const enemyCount = 2 + this.level;
     for (let i = 0; i < enemyCount; i++) {
       let ex = 0, ey = 0;
+      let attempts = 0;
       do {
-        ex = Math.floor(Math.random() * 13) + 1;
-        ey = Math.floor(Math.random() * 11) + 1;
-      } while (this.grid[ey][ex] !== 0 || (ex < 4 && ey < 4));
+        ex = Math.floor(this.ctx.random.next() * 13) + 1;
+        ey = Math.floor(this.ctx.random.next() * 11) + 1;
+        attempts++;
+      } while ((this.grid[ey][ex] !== 0 || (ex < 4 && ey < 4)) && attempts < 100);
+      if (this.grid[ey][ex] !== 0) this.grid[ey][ex] = 0;
       
-      this.enemies.push({ x: ex, y: ey, dir: Math.floor(Math.random() * 4), timer: 0 });
+      this.enemies.push({ x: ex, y: ey, dir: Math.floor(this.ctx.random.next() * 4), timer: 0 });
     }
   }
 
   public update(dt: number): void {
+    this.ctx.particles.update(dt);
     if (this.gameOver || this.isPaused) return;
 
     this.time += dt;
@@ -123,7 +129,7 @@ export class BombGridGame implements GameInstance {
         const ny = e.y + d[1];
         
         if (this.grid[ny][nx] !== 0 || this.hasBomb(nx, ny)) {
-          e.dir = Math.floor(Math.random() * 4);
+          e.dir = Math.floor(this.ctx.random.next() * 4);
         } else {
           e.x = nx;
           e.y = ny;
@@ -183,7 +189,7 @@ export class BombGridGame implements GameInstance {
     this.ctx.audio?.playHit?.();
     if (this.lives <= 0) {
       this.gameOver = true;
-      this.ctx.session.setStatus("game-over");
+      this.ctx.session.endSession("lost");
       this.ctx.audio?.playGameOver?.();
     } else {
       this.player.x = 1;
@@ -234,11 +240,13 @@ export class BombGridGame implements GameInstance {
       pr.drawLine(cx - 4, cy - 4, cx + 4, cy + 4, "#fff", 2);
       pr.drawLine(cx + 4, cy - 4, cx - 4, cy + 4, "#fff", 2);
       
-      rawCtx.beginPath();
-      rawCtx.arc(cx, cy, cellSize / 2, -Math.PI / 2, -Math.PI / 2 + (b.timer / 3.0) * Math.PI * 2);
-      rawCtx.strokeStyle = b.timer < 1.0 ? "#FF0000" : "#FFAA00";
-      rawCtx.lineWidth = 3;
-      rawCtx.stroke();
+      if (rawCtx) {
+        rawCtx.beginPath();
+        rawCtx.arc(cx, cy, cellSize / 2, -Math.PI / 2, -Math.PI / 2 + (b.timer / 3.0) * Math.PI * 2);
+        rawCtx.strokeStyle = b.timer < 1.0 ? "#FF0000" : "#FFAA00";
+        rawCtx.lineWidth = 3;
+        rawCtx.stroke();
+      }
     }
     
     for (const ex of this.explosions) {
@@ -294,6 +302,8 @@ export class BombGridGame implements GameInstance {
     const legOffset = Math.sin(this.time * 14) * 3;
     pr.drawRect(pcx - 6, pcy + 12 + legOffset, 5, 4, "#FF5C8A", true);
     pr.drawRect(pcx + 1, pcy + 12 - legOffset, 5, 4, "#FF5C8A", true);
+
+    this.ctx.particles.render(pr);
     
     pr.drawRect(0, 0, renderer.getWidth(), 40, "#111", true);
     pr.drawText(`♥ ${this.lives}   ★ SCORE: ${this.score}   🚩 LVL: ${this.level}`, renderer.getWidth() / 2, 25, {
@@ -307,7 +317,12 @@ export class BombGridGame implements GameInstance {
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (!isPressed || this.gameOver || this.isPaused) return;
+    if (!isPressed || this.isPaused) return;
+    if (action === "RESTART") {
+      this.reset();
+      return;
+    }
+    if (this.gameOver) return;
 
     let nx = this.player.x;
     let ny = this.player.y;
@@ -335,8 +350,14 @@ export class BombGridGame implements GameInstance {
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
   public getLives(): number { return this.lives; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "LEVEL", value: this.level, accent: "cyan" },
+      { label: "FOES", value: this.enemies.length, accent: "yellow" },
+    ];
+  }
 }

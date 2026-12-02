@@ -2,9 +2,8 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import type { GridCoord } from "../../core/types/geometry";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
 
 export type ElementType =
   | "none"
@@ -206,53 +205,26 @@ export class LaserGridGame implements GameInstance {
   private moves: number = 0;
   private gameOver: boolean = false;
   private isWon: boolean = false;
+  private campaignWon: boolean = false;
+  private winTimer: number = 0;
   private isPaused: boolean = false;
   private animTime: number = 0;
-  private boundPointerDown?: (e: MouseEvent | PointerEvent) => void;
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
     this.reset();
-    this.attachMouseHandlers();
-  }
-
-  private attachMouseHandlers(): void {
-    const canvas = (this.ctx.renderer as PixelRenderer).getContext?.()?.canvas;
-    if (!canvas) return;
-
-    this.boundPointerDown = (e: MouseEvent | PointerEvent) => {
-      if (this.isPaused || this.gameOver || this.isWon) return;
-      const rect = canvas.getBoundingClientRect();
-      const scaleX = canvas.width / rect.width;
-      const scaleY = canvas.height / rect.height;
-      const canvasX = (e.clientX - rect.left) * scaleX;
-      const canvasY = (e.clientY - rect.top) * scaleY;
-
-      const cellSize = 80;
-      const boardW = this.cols * cellSize;
-      const boardH = this.rows * cellSize;
-      const offX = Math.floor((canvas.width - boardW) / 2);
-      const offY = Math.floor((canvas.height - boardH) / 2) + 20;
-
-      const col = Math.floor((canvasX - offX) / cellSize);
-      const row = Math.floor((canvasY - offY) / cellSize);
-
-      if (col >= 0 && col < this.cols && row >= 0 && row < this.rows) {
-        this.cursor = { col, row };
-        this.interactCell(col, row);
-      }
-    };
-
-    canvas.addEventListener("pointerdown", this.boundPointerDown);
   }
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
+    this.ctx.particles.clear();
     this.level = 1;
     this.score = 0;
     this.moves = 0;
     this.gameOver = false;
     this.isWon = false;
+    this.campaignWon = false;
+    this.winTimer = 0;
     this.isPaused = false;
     this.animTime = 0;
     this.loadLevel(this.level);
@@ -457,31 +429,58 @@ export class LaserGridGame implements GameInstance {
   }
 
   private handleLevelClear(): void {
-    if (this.isWon) return;
-    this.isWon = true;
+    if (this.isWon || this.campaignWon) return;
     const bonus = Math.max(100, 1000 - this.moves * 50);
     this.score += bonus * this.level;
     this.ctx.audio?.playVictory?.();
-    globalParticles.emitBurst(300, 360, 36, ["#00F0FF", "#FDE047", "#10B981", "#FFFFFF"], 100, 320);
+    this.ctx.particles.emitBurst(300, 360, 36, ["#00F0FF", "#FDE047", "#10B981", "#FFFFFF"], 100, 320);
 
-    setTimeout(() => {
-      if (this.level < PUZZLE_LEVELS.length) {
-        this.level++;
-        this.isWon = false;
-        this.moves = 0;
-        this.loadLevel(this.level);
-      } else {
-        this.level = 1;
-        this.isWon = false;
-        this.loadLevel(1);
-      }
-    }, 2000);
+    if (this.level >= PUZZLE_LEVELS.length) {
+      this.campaignWon = true;
+      this.isWon = true;
+      this.ctx.session.endSession("won");
+    } else {
+      this.isWon = true;
+      this.winTimer = 0;
+    }
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
     if (this.isPaused) return;
     this.animTime += dt;
+
+    if (this.isWon && !this.campaignWon) {
+      this.winTimer += dt;
+      if (this.winTimer >= 1.8) {
+        this.winTimer = 0;
+        this.isWon = false;
+        this.level++;
+        this.moves = 0;
+        this.loadLevel(this.level);
+      }
+      return;
+    }
+
+    if (this.gameOver || this.isWon) return;
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed && ptr.isInside) {
+      const logicalW = this.ctx.renderer.getWidth();
+      const logicalH = this.ctx.renderer.getHeight();
+      const cellSize = 80;
+      const boardW = this.cols * cellSize;
+      const boardH = this.rows * cellSize;
+      const offX = Math.floor((logicalW - boardW) / 2);
+      const offY = Math.floor((logicalH - boardH) / 2) + 20;
+
+      const col = Math.floor((ptr.x - offX) / cellSize);
+      const row = Math.floor((ptr.y - offY) / cellSize);
+      if (col >= 0 && col < this.cols && row >= 0 && row < this.rows) {
+        this.cursor = { col, row };
+        this.interactCell(col, row);
+      }
+    }
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
@@ -509,15 +508,20 @@ export class LaserGridGame implements GameInstance {
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
   public destroy(): void {
-    if (this.boundPointerDown) {
-      const canvas = (this.ctx.renderer as PixelRenderer).getContext?.()?.canvas;
-      canvas?.removeEventListener("pointerdown", this.boundPointerDown);
-    }
+    this.ctx.particles.clear();
   }
 
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
   public getLives(): number { return 3; }
+  public getTelemetry(): HudMetric[] {
+    const litCount = this.targets.filter((t) => t.lit).length;
+    return [
+      { label: "SECTOR", value: `${this.level}/${PUZZLE_LEVELS.length}`, accent: "cyan" },
+      { label: "TARGETS", value: `${litCount}/${this.targets.length}`, accent: "green" },
+      { label: "MOVES", value: this.moves, accent: "yellow" },
+    ];
+  }
 
   private getColorHex(c: LaserColor): string {
     switch (c) {
@@ -627,7 +631,7 @@ export class LaserGridGame implements GameInstance {
     }
 
     // 3. Render Particles
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // 4. Top Header HUD
     pr.drawRect(12, 12, w - 24, 40, "rgba(15, 23, 42, 0.9)", true);

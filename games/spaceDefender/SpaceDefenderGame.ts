@@ -2,321 +2,324 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
-import { drawSpaceshipSprite } from "../../engine/rendering/spaceshipSprite";
+import type { GameAction, HudMetric } from "../../core/types/game";
 
-interface Bullet {
-  x: number;
-  y: number;
-  vy: number;
-  fromPlayer: boolean;
+interface HarmonicChannel {
+  freq: number; // 1..6 integer harmonic
+  amp: number;  // 0.2..1.0
+  phaseDeg: number; // 0, 90, 180, 270
 }
 
-interface Alien {
-  x: number;
-  y: number;
-  row: number;
-  col: number;
-  alive: boolean;
-  frame: number;
-}
-
-interface Star {
-  x: number;
-  y: number;
-  speed: number;
-  size: number;
-  color: string;
-}
-
-export class SpaceDefenderGame implements GameInstance {
+export class HarmonicLockGame implements GameInstance {
   private ctx!: GameContext;
-  private playerX: number = 300;
-  private playerSpeed: number = 380;
-  private movingLeft: boolean = false;
-  private movingRight: boolean = false;
-  private bullets: Bullet[] = [];
-  private aliens: Alien[] = [];
-  private stars: Star[] = [];
-  private alienDir: number = 1;
-  private alienTimer: number = 0;
-  private alienShootTimer: number = 0;
-  private score: number = 0;
-  private level: number = 1;
-  private lives: number = 3;
-  private gameOver: boolean = false;
-  private isPaused: boolean = false;
-  private animTimer: number = 0;
+  private level = 1;
+  private readonly maxLevels = 10;
+  private score = 0;
+  private attemptsLeft = 4;
+
+  private targetChannels: HarmonicChannel[] = [];
+  private playerChannels: HarmonicChannel[] = [];
+  private activeChannel = 0;
+
+  private isWon = false;
+  private campaignWon = false;
+  private gameOver = false;
+  private isPaused = false;
+  private stageClearTimer = 0;
+  private feedbackText = "";
+  private feedbackColor = "#00F0FF";
+  private feedbackTimer = 0;
+  private animTime = 0;
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
-    this.initStars();
     this.reset();
-  }
-
-  private initStars(): void {
-    this.stars = [];
-    const colors = ["#FFFFFF", "#93C5FD", "#FDE047", "#C084FC"];
-    for (let i = 0; i < 70; i++) {
-      this.stars.push({
-        x: Math.random() * 600,
-        y: Math.random() * 700,
-        speed: 30 + Math.random() * 80,
-        size: Math.random() > 0.8 ? 2 : 1,
-        color: colors[Math.floor(Math.random() * colors.length)],
-      });
-    }
   }
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
-    this.playerX = 300;
-    this.bullets = [];
-    this.score = 0;
+    this.ctx.particles.clear();
     this.level = 1;
-    this.lives = 3;
+    this.score = 0;
+    this.attemptsLeft = 4;
+    this.isWon = false;
+    this.campaignWon = false;
     this.gameOver = false;
     this.isPaused = false;
-    this.alienDir = 1;
-    this.alienTimer = 0;
-    this.alienShootTimer = 0;
-    this.spawnAlienWave();
+    this.stageClearTimer = 0;
+    this.feedbackTimer = 0;
+    this.animTime = 0;
+    this.generateVault(this.level);
   }
 
-  private spawnAlienWave(): void {
-    this.aliens = [];
-    const rows = 4;
-    const cols = 8;
-    const startX = 60;
-    const startY = 80;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        this.aliens.push({
-          x: startX + c * 58,
-          y: startY + r * 48,
-          row: r,
-          col: c,
-          alive: true,
-          frame: 0,
-        });
+  private generateVault(lvl: number): void {
+    const channelCount = lvl <= 3 ? 1 : lvl <= 7 ? 2 : 3;
+    this.activeChannel = 0;
+    this.targetChannels = [];
+    this.playerChannels = [];
+    this.attemptsLeft = 4;
+
+    const usedFreqs = new Set<number>();
+    const phases = [0, 90, 180, 270];
+
+    for (let i = 0; i < channelCount; i++) {
+      let tf = 1 + Math.floor(this.ctx.random.next() * Math.min(6, 2 + Math.floor(lvl / 2)));
+      while (usedFreqs.has(tf) && usedFreqs.size < 6) {
+        tf = (tf % 6) + 1;
+      }
+      usedFreqs.add(tf);
+      const tPhase = phases[Math.floor(this.ctx.random.next() * phases.length)];
+      const tAmp = i === 0 ? 1.0 : 0.6;
+      this.targetChannels.push({ freq: tf, amp: tAmp, phaseDeg: tPhase });
+
+      // Start player offset by at least 1 harmonic step or phase step so puzzle isn't pre-solved
+      const pf = (tf % 6) + 1;
+      const pPhase = (tPhase + 90) % 360;
+      this.playerChannels.push({ freq: pf, amp: tAmp, phaseDeg: pPhase });
+    }
+  }
+
+  private sampleComposite(channels: HarmonicChannel[], tNorm: number): number {
+    let sum = 0;
+    for (const ch of channels) {
+      const rad = (ch.phaseDeg * Math.PI) / 180;
+      sum += ch.amp * Math.sin(2 * Math.PI * ch.freq * tNorm + rad);
+    }
+    return sum / Math.max(1, channels.length);
+  }
+
+  private computeAlignment(): number {
+    const samples = 64;
+    let errSq = 0;
+    for (let i = 0; i < samples; i++) {
+      const t = i / samples;
+      const diff = this.sampleComposite(this.targetChannels, t) - this.sampleComposite(this.playerChannels, t);
+      errSq += diff * diff;
+    }
+    const rmse = Math.sqrt(errSq / samples);
+    return Math.max(0, Math.min(100, Math.round((1 - rmse * 1.15) * 100)));
+  }
+
+  private playAcousticPreview(ch: HarmonicChannel): void {
+    const baseHz = 180 + ch.freq * 75;
+    this.ctx.audio?.playTone?.(baseHz, "sine", 80, 0.14);
+  }
+
+  private attemptUnlock(): void {
+    if (this.gameOver || this.isWon || this.isPaused) return;
+    const align = this.computeAlignment();
+    if (align >= 96) {
+      this.isWon = true;
+      this.stageClearTimer = 0;
+      const pts = 500 * this.level + this.attemptsLeft * 150;
+      this.score += pts;
+      this.feedbackText = `RESONANCE LOCKED! +${pts}`;
+      this.feedbackColor = "#22C55E";
+      this.feedbackTimer = 1.6;
+      this.ctx.audio?.playVictory?.();
+      this.ctx.particles.emitBurst(300, 260, 40, ["#00F0FF", "#22C55E", "#FACC15"], 90, 280);
+
+      if (this.level >= this.maxLevels) {
+        this.campaignWon = true;
+        this.score += 2000;
+        this.ctx.session.endSession("won");
+      }
+    } else {
+      this.attemptsLeft--;
+      this.feedbackText = `PHASE MISMATCH (${align}%)`;
+      this.feedbackColor = "#EF4444";
+      this.feedbackTimer = 1.1;
+      this.ctx.audio?.playExplosion?.();
+      if (this.attemptsLeft <= 0) {
+        this.gameOver = true;
+        this.ctx.audio?.playGameOver?.();
+        this.ctx.session.endSession("lost");
       }
     }
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
+    if (this.isPaused) return;
+    this.animTime += dt;
+    if (this.feedbackTimer > 0) this.feedbackTimer = Math.max(0, this.feedbackTimer - dt);
 
-    // Update background starfield
-    for (const star of this.stars) {
-      star.y += star.speed * dt;
-      if (star.y > 700) {
-        star.y = 0;
-        star.x = Math.random() * 600;
+    if (this.isWon && !this.campaignWon) {
+      this.stageClearTimer += dt;
+      if (this.stageClearTimer >= 1.4) {
+        this.isWon = false;
+        this.level++;
+        this.generateVault(this.level);
       }
+      return;
     }
 
-    if (this.gameOver || this.isPaused) return;
+    if (this.isWon || this.gameOver) return;
 
-    this.animTimer += dt;
-
-    // Move player
-    if (this.movingLeft) this.playerX = Math.max(30, this.playerX - this.playerSpeed * dt);
-    if (this.movingRight) this.playerX = Math.min(570, this.playerX + this.playerSpeed * dt);
-
-    // Update bullets
-    for (let i = this.bullets.length - 1; i >= 0; i--) {
-      const b = this.bullets[i];
-      b.y += b.vy * dt;
-
-      if (b.y < 20 || b.y > 680) {
-        this.bullets.splice(i, 1);
-        continue;
-      }
-
-      // Check player bullet hit alien
-      if (b.fromPlayer) {
-        for (const a of this.aliens) {
-          if (!a.alive) continue;
-          if (Math.abs(b.x - a.x) < 22 && Math.abs(b.y - a.y) < 18) {
-            a.alive = false;
-            this.bullets.splice(i, 1);
-            const pts = (4 - a.row) * 100 * this.level;
-            this.score += pts;
-            this.ctx.audio?.playExplosion?.();
-            globalParticles.emitBurst(a.x, a.y, 16, ["#FF3366", "#ffd84d", "#00F0FF"], 70, 240);
-            globalParticles.emitText(`+${pts}`, a.x, a.y - 10, "#ffd84d", 14);
-            break;
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed && ptr.isInside) {
+      // Channel card clicks (y: 390..560)
+      for (let i = 0; i < this.playerChannels.length; i++) {
+        const cy = 390 + i * 56;
+        if (ptr.y >= cy && ptr.y <= cy + 48) {
+          this.activeChannel = i;
+          if (ptr.x < 260) {
+            this.playerChannels[i].freq = ((this.playerChannels[i].freq - 2 + 6) % 6) + 1;
+          } else if (ptr.x < 420) {
+            this.playerChannels[i].freq = (this.playerChannels[i].freq % 6) + 1;
+          } else {
+            this.playerChannels[i].phaseDeg = (this.playerChannels[i].phaseDeg + 90) % 360;
           }
-        }
-      } else {
-        // Alien bullet hit player
-        if (Math.abs(b.x - this.playerX) < 20 && Math.abs(b.y - 620) < 20) {
-          this.bullets.splice(i, 1);
-          this.lives--;
-          this.ctx.audio?.playGameOver?.();
-          globalParticles.emitBurst(this.playerX, 620, 24, ["#EF4444", "#F59E0B", "#FFFFFF"], 90, 300);
-
-          if (this.lives <= 0) {
-            this.gameOver = true;
-            this.ctx.session.setStatus("game-over");
-          }
-          break;
-        }
-      }
-    }
-
-    // Alien step timer
-    this.alienTimer += dt;
-    const stepInterval = Math.max(0.12, 0.6 - (this.level - 1) * 0.05 - (32 - this.aliens.filter((a) => a.alive).length) * 0.015);
-
-    if (this.alienTimer >= stepInterval) {
-      this.alienTimer = 0;
-      let hitWall = false;
-
-      for (const a of this.aliens) {
-        if (!a.alive) continue;
-        a.frame = 1 - a.frame;
-        if ((a.x > 550 && this.alienDir > 0) || (a.x < 50 && this.alienDir < 0)) {
-          hitWall = true;
+          this.playAcousticPreview(this.playerChannels[i]);
+          return;
         }
       }
 
-      if (hitWall) {
-        this.alienDir = -this.alienDir;
-        for (const a of this.aliens) {
-          if (!a.alive) continue;
-          a.y += 18;
-          if (a.y >= 580) {
-            this.gameOver = true;
-            this.ctx.session.setStatus("game-over");
-            this.ctx.audio?.playGameOver?.();
-          }
-        }
-      } else {
-        for (const a of this.aliens) {
-          if (!a.alive) continue;
-          a.x += this.alienDir * 14;
-        }
+      // Pulse Unlock Button (y: 580..628)
+      if (ptr.y >= 580 && ptr.y <= 628 && ptr.x >= 180 && ptr.x <= 420) {
+        this.attemptUnlock();
       }
-    }
-
-    // Alien shooting
-    this.alienShootTimer += dt;
-    if (this.alienShootTimer >= 1.1) {
-      this.alienShootTimer = 0;
-      const aliveAliens = this.aliens.filter((a) => a.alive);
-      if (aliveAliens.length > 0) {
-        const shooter = this.ctx.random.choice(aliveAliens);
-        this.bullets.push({ x: shooter.x, y: shooter.y + 12, vy: 260 + this.level * 20, fromPlayer: false });
-        this.ctx.audio?.playLaser?.();
-      }
-    }
-
-    // Wave Clear Check
-    if (this.aliens.every((a) => !a.alive)) {
-      this.level++;
-      this.score += 1000 * this.level;
-      this.ctx.audio?.playVictory?.();
-      this.spawnAlienWave();
     }
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (action === "MOVE_LEFT") this.movingLeft = isPressed;
-    if (action === "MOVE_RIGHT") this.movingRight = isPressed;
-    if (action === "ACTION_PRIMARY" && isPressed && !this.gameOver && !this.isPaused) {
-      if (this.bullets.filter((b) => b.fromPlayer).length < 4) {
-        // Dual laser fire from fighter wings
-        this.bullets.push({ x: this.playerX - 10, y: 605, vy: -550, fromPlayer: true });
-        this.bullets.push({ x: this.playerX + 10, y: 605, vy: -550, fromPlayer: true });
-        this.ctx.audio?.playLaser?.();
-      }
+    if (!isPressed || this.isPaused) return;
+    if (action === "RESTART") {
+      this.reset();
+      return;
     }
-    if (action === "RESTART" && isPressed) this.reset();
+    if (this.gameOver || this.isWon) return;
+
+    const ch = this.playerChannels[this.activeChannel];
+    if (!ch) return;
+
+    switch (action) {
+      case "MOVE_UP":
+        this.activeChannel = (this.activeChannel - 1 + this.playerChannels.length) % this.playerChannels.length;
+        this.ctx.audio?.playMove?.();
+        break;
+      case "MOVE_DOWN":
+        this.activeChannel = (this.activeChannel + 1) % this.playerChannels.length;
+        this.ctx.audio?.playMove?.();
+        break;
+      case "MOVE_LEFT":
+        ch.freq = ((ch.freq - 2 + 6) % 6) + 1;
+        this.playAcousticPreview(ch);
+        break;
+      case "MOVE_RIGHT":
+        ch.freq = (ch.freq % 6) + 1;
+        this.playAcousticPreview(ch);
+        break;
+      case "ROTATE":
+      case "ACTION_SECONDARY":
+        ch.phaseDeg = (ch.phaseDeg + 90) % 360;
+        this.playAcousticPreview(ch);
+        break;
+      case "ACTION_PRIMARY":
+      case "CONFIRM":
+        this.attemptUnlock();
+        break;
+    }
   }
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
-  public getLives(): number { return this.lives; }
+  public getLives(): number { return this.attemptsLeft; }
+
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "VAULT", value: `${this.level}/${this.maxLevels}`, accent: "cyan" },
+      { label: "SYNC", value: `${this.computeAlignment()}%`, accent: this.computeAlignment() >= 96 ? "green" : "yellow" },
+      { label: "CAPS", value: this.attemptsLeft, accent: this.attemptsLeft <= 1 ? "pink" : "green" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
-    pr.clear("#040612");
     const w = renderer.getWidth();
     const h = renderer.getHeight();
 
-    // 1. Nebula Backdrop & Twinkling Stars
-    pr.drawCircle(180, 240, 140, "rgba(124, 58, 237, 0.08)", true);
-    pr.drawCircle(440, 380, 160, "rgba(2, 132, 199, 0.08)", true);
+    pr.clear("#050A14");
+    pr.drawGrid(12, 14, 50, "rgba(0, 240, 255, 0.05)", 0, 0);
 
-    for (const star of this.stars) {
-      pr.drawRect(star.x, star.y, star.size, star.size, star.color, true);
-    }
-
-    // 2. Stage outer border
-    pr.drawRect(8, 8, w - 16, h - 16, "#1e293b", false);
-
-    // 3. Draw Pixel-Art Alien Invader Starships
-    for (const a of this.aliens) {
-      if (!a.alive) continue;
-      const wingSpread = a.frame === 0 ? 0 : 2;
-
-      if (a.row === 0) {
-        // Red Dreadnought
-        pr.drawRect(a.x - 14 - wingSpread, a.y - 8, 28 + wingSpread * 2, 14, "#DC2626", true);
-        pr.drawRect(a.x - 8, a.y - 12, 16, 6, "#F87171", true);
-        pr.drawRect(a.x - 4, a.y - 4, 8, 8, "#FDE047", true); // Glowing eye
-      } else if (a.row === 1) {
-        // Gold Striker
-        pr.drawRect(a.x - 12, a.y - 6, 24, 12, "#F59E0B", true);
-        pr.drawRect(a.x - 14 - wingSpread, a.y, 6, 6, "#FCD34D", true);
-        pr.drawRect(a.x + 8 + wingSpread, a.y, 6, 6, "#FCD34D", true);
-        pr.drawRect(a.x - 3, a.y - 2, 6, 6, "#EF4444", true);
-      } else {
-        // Cyan Swarmer
-        pr.drawRect(a.x - 10, a.y - 6, 20, 10, "#0284C7", true);
-        pr.drawRect(a.x - 12, a.y - 8 - wingSpread, 4, 12, "#38BDF8", true);
-        pr.drawRect(a.x + 8, a.y - 8 - wingSpread, 4, 12, "#38BDF8", true);
-        pr.drawRect(a.x - 2, a.y - 2, 4, 4, "#00F0FF", true);
-      }
-    }
-
-    // 4. Draw Plasma Bolts
-    for (const b of this.bullets) {
-      if (b.fromPlayer) {
-        pr.drawRect(b.x - 1, b.y - 6, 3, 12, "#00F0FF", true);
-        pr.drawRect(b.x, b.y - 4, 1, 8, "#FFFFFF", true);
-      } else {
-        pr.drawRect(b.x - 2, b.y - 4, 4, 10, "#EF4444", true);
-        pr.drawCircle(b.x, b.y, 4, "#FCA5A5", false);
-      }
-    }
-
-    // 5. Draw Reference Starfighter Spaceship for Player
-    drawSpaceshipSprite(pr, this.playerX, 620, 42, 0, "#00F0FF");
-
-    // 6. Render Particles & Floating Text
-    globalParticles.render(pr);
-
-    // 7. Top HUD
-    pr.drawRect(12, 12, w - 24, 28, "rgba(8, 14, 28, 0.8)", true);
-    pr.drawRect(12, 12, w - 24, 28, "#1e293b", false);
-    pr.drawText(`SCORE: ${this.score}  •  LEVEL: ${this.level}  •  LIVES: ${"♥ ".repeat(Math.max(0, this.lives))}`, w / 2, 30, {
-      size: 11,
-      color: "#00F0FF",
-      align: "center",
-      font: "monospace",
+    pr.drawRect(14, 12, w - 28, 42, "rgba(15, 23, 42, 0.94)", true);
+    pr.drawRect(14, 12, w - 28, 42, "#00F0FF", false);
+    pr.drawText(`HARMONIC LOCK • VAULT ${this.level}/${this.maxLevels}`, 24, 38, { size: 13, color: "#00F0FF", font: "monospace" });
+    pr.drawText(`SYNC: ${this.computeAlignment()}% • CAPS: ${this.attemptsLeft}`, w - 24, 38, {
+      size: 13, color: "#FACC15", align: "right", font: "monospace",
     });
 
-    if (this.gameOver) {
-      pr.drawRect(0, h / 2 - 45, w, 90, "rgba(8, 14, 28, 0.95)", true);
-      pr.drawRect(0, h / 2 - 45, w, 90, "#FF3366", false);
-      pr.drawText("MOTHERSHIP OVERRUN — GAME OVER", w / 2, h / 2 - 10, { size: 22, color: "#FF3366", align: "center", font: "monospace" });
-      pr.drawText("PRESS [R] TO RESTART", w / 2, h / 2 + 18, { size: 12, color: "#cbd5e1", align: "center", font: "monospace" });
+    // Oscilloscope Frame
+    const scopeX = 30;
+    const scopeY = 74;
+    const scopeW = w - 60;
+    const scopeH = 270;
+    pr.drawRect(scopeX, scopeY, scopeW, scopeH, "#081224", true);
+    pr.drawRect(scopeX, scopeY, scopeW, scopeH, "#1E3A5F", false);
+    pr.drawLine(scopeX, scopeY + scopeH / 2, scopeX + scopeW, scopeY + scopeH / 2, "#1E293B", 1);
+
+    // Target (Cyan), Player (Amber) & Residual Error (Pink/Green) Curves
+    const midY = scopeY + scopeH / 2;
+    const segs = 72;
+    for (let i = 0; i < segs; i++) {
+      const t0 = i / segs;
+      const t1 = (i + 1) / segs;
+      const x0 = scopeX + t0 * scopeW;
+      const x1 = scopeX + t1 * scopeW;
+      const scrollT = this.animTime * 0.25;
+
+      const ty0 = midY - this.sampleComposite(this.targetChannels, t0 + scrollT) * 95;
+      const ty1 = midY - this.sampleComposite(this.targetChannels, t1 + scrollT) * 95;
+      pr.drawLine(x0, ty0, x1, ty1, "#00F0FF", 3);
+
+      const py0 = midY - this.sampleComposite(this.playerChannels, t0 + scrollT) * 95;
+      const py1 = midY - this.sampleComposite(this.playerChannels, t1 + scrollT) * 95;
+      pr.drawLine(x0, py0, x1, py1, "#FACC15", 2);
+    }
+
+    pr.drawText("CYAN: ENCRYPTED WAVE  |  GOLD: SYNTHESIZER OUTPUT", w / 2, scopeY + scopeH + 20, {
+      size: 10, color: "#94A3B8", align: "center", font: "monospace",
+    });
+
+    // Channel Rack
+    for (let i = 0; i < this.playerChannels.length; i++) {
+      const ch = this.playerChannels[i];
+      const cy = 390 + i * 56;
+      const isActive = i === this.activeChannel;
+      pr.drawRect(36, cy, w - 72, 46, isActive ? "#172554" : "#0F172A", true);
+      pr.drawRect(36, cy, w - 72, 46, isActive ? "#00F0FF" : "#334155", false);
+      pr.drawText(`CH ${i + 1}:  FREQ ${ch.freq}x`, 56, cy + 28, { size: 14, color: "#FACC15", font: "monospace" });
+      pr.drawText(`PHASE ${ch.phaseDeg}° [Q]`, w - 56, cy + 28, { size: 13, color: "#38BDF8", align: "right", font: "monospace" });
+    }
+
+    // Pulse Unlock Button
+    const aligned = this.computeAlignment() >= 96;
+    pr.drawRect(180, 580, 240, 44, aligned ? "#16A34A" : "#1E293B", true);
+    pr.drawRect(180, 580, 240, 44, aligned ? "#4ADE80" : "#00F0FF", false);
+    pr.drawText("FIRE RESONANCE [SPACE]", w / 2, 608, { size: 14, color: "#FFFFFF", align: "center", font: "monospace" });
+
+    if (this.feedbackTimer > 0) {
+      pr.drawText(this.feedbackText, w / 2, 372, { size: 14, color: this.feedbackColor, align: "center", font: "monospace" });
+    }
+
+    pr.drawText("[W/S: CHANNEL  •  A/D: FREQ  •  Q/X: PHASE  •  SPACE: LOCK]", w / 2, h - 18, {
+      size: 9.5, color: "#64748B", align: "center", font: "monospace",
+    });
+
+    this.ctx.particles.render(pr);
+
+    if (this.gameOver || this.campaignWon) {
+      pr.drawRect(0, h / 2 - 48, w, 96, "rgba(8, 14, 28, 0.96)", true);
+      pr.drawRect(0, h / 2 - 48, w, 96, this.campaignWon ? "#22C55E" : "#EF4444", false);
+      pr.drawText(this.campaignWon ? "ALL HARMONIC VAULTS UNLOCKED!" : "ACOUSTIC FEEDBACK OVERLOAD", w / 2, h / 2 - 10, {
+        size: 19, color: this.campaignWon ? "#22C55E" : "#EF4444", align: "center", font: "monospace",
+      });
+      pr.drawText("PRESS [R] FOR NEW LOCK SEQUENCE", w / 2, h / 2 + 20, { size: 12, color: "#CBD5E1", align: "center", font: "monospace" });
     }
   }
 }
+
+export const SpaceDefenderGame = HarmonicLockGame;

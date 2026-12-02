@@ -2,8 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import { drawRearViewKart, KART_PALETTES, type KartPalette } from "./kartSprite";
 
 export type KartItemType =
@@ -175,6 +174,8 @@ export class PixelCircuitGame implements GameInstance {
   // Entities
   private aiRacers: AIRacer[] = [];
   private hazards: ActiveHazard[] = [];
+  private nextHazardId: number = 1;
+  private raceWon: boolean = false;
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
@@ -242,6 +243,14 @@ export class PixelCircuitGame implements GameInstance {
     this.boostTimer = 0;
     this.hasShield = false;
     this.heldItem = null;
+    this.keyLeft = false;
+    this.keyRight = false;
+    this.keyAccel = false;
+    this.keyBrake = false;
+    this.keyDrift = false;
+    this.nextHazardId = 1;
+    this.raceWon = false;
+    this.ctx.particles.clear();
 
     // AI Rivals on Starting Grid
     this.aiRacers = [
@@ -284,7 +293,7 @@ export class PixelCircuitGame implements GameInstance {
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
     if (this.isPaused || this.gameOver) return;
 
     this.animTime += dt;
@@ -327,14 +336,14 @@ export class PixelCircuitGame implements GameInstance {
           this.speed = 3000;
           this.boostTimer = 1.4;
           this.ctx.audio?.playPowerUp?.();
-          globalParticles.emitBurst(300, 560, 28, ["#00F0FF", "#F97316", "#C084FC"], 90, 300);
-          globalParticles.emitText("SUPER MINI-TURBO!", 300, 480, "#C084FC", 15);
+          this.ctx.particles.emitBurst(300, 560, 28, ["#00F0FF", "#F97316", "#C084FC"], 90, 300);
+          this.ctx.particles.emitText("SUPER MINI-TURBO!", 300, 480, "#C084FC", 15);
         } else if (this.driftTime > 0.4) {
           this.speed = 2600;
           this.boostTimer = 0.8;
           this.ctx.audio?.playPowerUp?.();
-          globalParticles.emitBurst(300, 560, 18, ["#00F0FF", "#FFFFFF"], 60, 220);
-          globalParticles.emitText("MINI-TURBO!", 300, 480, "#00F0FF", 13);
+          this.ctx.particles.emitBurst(300, 560, 18, ["#00F0FF", "#FFFFFF"], 60, 220);
+          this.ctx.particles.emitText("MINI-TURBO!", 300, 480, "#00F0FF", 13);
         }
         this.isDrifting = false;
         this.driftTime = 0;
@@ -352,22 +361,19 @@ export class PixelCircuitGame implements GameInstance {
 
       this.playerX += (steer * 3.6 - curvePush) * dt;
 
-      // --- IMPROVED ELASTIC BOUNDARY COLLISION LOGIC ---
-      // When player reaches track edge, apply elastic guardrail bounce & sparks instead of stopping!
+      // Elastic guardrail bounce
       if (Math.abs(this.playerX) >= 1.0) {
         const wallSide = Math.sign(this.playerX);
-        // Elastic rebound toward center
         this.playerX = wallSide * 0.97;
-        this.speed = Math.max(500, this.speed * 0.94); // Slight friction penalty, never freezing!
+        this.speed = Math.max(500, this.speed * 0.94);
 
         if (this.wallScrapeTimer <= 0) {
           this.wallScrapeTimer = 0.15;
           this.screenShake = 0.25;
           this.ctx.audio?.playHit?.();
 
-          // Guardrail friction sparks
           const sparkX = wallSide > 0 ? 370 : 230;
-          globalParticles.emitBurst(sparkX, 570, 10, ["#FFFFFF", "#FACC15", "#F97316"], 50, 180);
+          this.ctx.particles.emitBurst(sparkX, 570, 10, ["#FFFFFF", "#FACC15", "#F97316"], 50, 180);
         }
       }
 
@@ -376,30 +382,40 @@ export class PixelCircuitGame implements GameInstance {
         this.speed = 3200;
         this.boostTimer = 1.4;
         this.ctx.audio?.playLaser?.();
-        globalParticles.emitBurst(300, 560, 20, ["#FDE047", "#F59E0B"], 70, 240);
-        globalParticles.emitText("BOOST PAD!", 300, 480, "#FDE047", 14);
+        this.ctx.particles.emitBurst(300, 560, 20, ["#FDE047", "#F59E0B"], 70, 240);
+        this.ctx.particles.emitText("BOOST PAD!", 300, 480, "#FDE047", 14);
       }
 
       // Item Box Trigger
       if (currentSegment.hasItemBox && Math.abs(this.playerX) < 0.5 && !this.heldItem) {
         const items: KartItemType[] = ["nitro_cell", "oil_blob", "pulse_mine", "rocket_pod", "shield_core", "emp_burst"];
-        this.heldItem = items[Math.floor(Math.random() * items.length)];
+        this.heldItem = items[Math.floor(this.ctx.random.next() * items.length)];
         this.ctx.audio?.playCoin?.();
-        globalParticles.emitBurst(300, 560, 20, ["#FFD84D", "#00F0FF", "#FFFFFF"], 70, 240);
-        globalParticles.emitText(`ITEM: ${this.heldItem.toUpperCase().replace("_", " ")}`, 300, 480, "#FFD84D", 14);
+        this.ctx.particles.emitBurst(300, 560, 20, ["#FFD84D", "#00F0FF", "#FFFFFF"], 70, 240);
+        this.ctx.particles.emitText(`ITEM: ${this.heldItem.toUpperCase().replace("_", " ")}`, 300, 480, "#FFD84D", 14);
       }
     }
 
     // Advance forward continuously
     this.playerZ += this.speed * dt;
+    this.score += Math.floor((this.speed * dt) / 25);
 
-    // Lap Progression Cycle
+    // Lap Progression Cycle (3-Lap Grand Prix)
     if (this.playerZ >= this.trackLength) {
       this.playerZ -= this.trackLength;
       this.lap++;
       this.score += 5000;
       this.ctx.audio?.playVictory?.();
-      globalParticles.emitText(`LAP ${this.lap}!`, 300, 300, "#22C55E", 22);
+      if (this.lap > 3) {
+        this.lap = 3;
+        this.gameOver = true;
+        this.raceWon = this.rank <= 2;
+        this.score += (4 - this.rank) * 2500;
+        this.ctx.particles.emitText(`FINISH P${this.rank}!`, 300, 280, "#FBBF24", 24);
+        this.ctx.session.endSession(this.raceWon ? "won" : "lost");
+        return;
+      }
+      this.ctx.particles.emitText(`LAP ${this.lap}/3!`, 300, 300, "#22C55E", 22);
     }
 
     // --- 2. Opponent AI & Kart Collision Physics ---
@@ -435,7 +451,7 @@ export class PixelCircuitGame implements GameInstance {
       if (deltaZ < 75 && deltaX < 0.32) {
         this.ctx.audio?.playHit?.();
         this.screenShake = 0.3;
-        globalParticles.emitBurst(300, 560, 14, ["#FFFFFF", "#FACC15", "#EF4444"], 60, 200);
+        this.ctx.particles.emitBurst(300, 560, 14, ["#FFFFFF", "#FACC15", "#EF4444"], 60, 200);
 
         const isRearEnd = this.playerZ < ai.worldZ && this.speed > ai.speed;
         const isTboneRam = Math.abs(this.speed - ai.speed) > 1000;
@@ -444,16 +460,16 @@ export class PixelCircuitGame implements GameInstance {
           if (this.speed > ai.speed) {
             ai.spinoutTimer = 0.8;
             ai.speed *= 0.6;
-            globalParticles.emitText("OPPONENT RAMMED!", 300, 480, "#FACC15", 14);
+            this.ctx.particles.emitText("OPPONENT RAMMED!", 300, 480, "#FACC15", 14);
           } else {
             this.spinoutTimer = 0.6;
             this.speed = Math.max(600, this.speed * 0.7);
-            globalParticles.emitText("BUMPED!", 300, 480, "#EF4444", 14);
+            this.ctx.particles.emitText("BUMPED!", 300, 480, "#EF4444", 14);
           }
         } else if (isRearEnd) {
           ai.speed += 350;
           this.speed = Math.max(600, this.speed * 0.85);
-          globalParticles.emitText("BUMP!", 300, 480, "#FFFFFF", 12);
+          this.ctx.particles.emitText("BUMP!", 300, 480, "#FFFFFF", 12);
         } else {
           const bumpDir = this.playerX > ai.laneOffset ? 1 : -1;
           this.playerX += bumpDir * 0.18;
@@ -481,7 +497,7 @@ export class PixelCircuitGame implements GameInstance {
         if (Math.abs(ai.worldZ - h.worldZ) < 80 && Math.abs(ai.laneOffset - h.laneOffset) < 0.35) {
           ai.spinoutTimer = 0.8;
           ai.speed *= 0.5;
-          globalParticles.emitBurst(300, 400, 18, ["#0F172A", "#EF4444", "#FFFFFF"], 50, 180);
+          this.ctx.particles.emitBurst(300, 400, 18, ["#0F172A", "#EF4444", "#FFFFFF"], 50, 180);
         }
       }
     }
@@ -495,12 +511,12 @@ export class PixelCircuitGame implements GameInstance {
       if (distZ < 90 && Math.abs(this.playerX - h.laneOffset) < 0.4) {
         if (this.hasShield) {
           this.hasShield = false;
-          globalParticles.emitText("SHIELD DEFLECTED!", 300, 500, "#00F0FF", 14);
+          this.ctx.particles.emitText("SHIELD DEFLECTED!", 300, 500, "#00F0FF", 14);
         } else {
           this.spinoutTimer = 0.8;
           this.ctx.audio?.playExplosion?.();
-          globalParticles.emitBurst(300, 560, 22, ["#1E293B", "#F59E0B", "#DC2626"], 60, 220);
-          globalParticles.emitText(h.type === "mine" ? "MINE DETONATED!" : "SPIN OUT!", 300, 500, "#DC2626", 14);
+          this.ctx.particles.emitBurst(300, 560, 22, ["#1E293B", "#F59E0B", "#DC2626"], 60, 220);
+          this.ctx.particles.emitText(h.type === "mine" ? "MINE DETONATED!" : "SPIN OUT!", 300, 500, "#DC2626", 14);
         }
         this.hazards.splice(i, 1);
         continue;
@@ -527,38 +543,38 @@ export class PixelCircuitGame implements GameInstance {
         this.speed = 3200;
         this.boostTimer = 2.0;
         this.ctx.audio?.playPowerUp?.();
-        globalParticles.emitBurst(300, 560, 32, ["#00F0FF", "#38BDF8", "#FFFFFF"], 100, 340);
-        globalParticles.emitText("NITRO BOOST!", 300, 480, "#00F0FF", 16);
+        this.ctx.particles.emitBurst(300, 560, 32, ["#00F0FF", "#38BDF8", "#FFFFFF"], 100, 340);
+        this.ctx.particles.emitText("NITRO BOOST!", 300, 480, "#00F0FF", 16);
         break;
 
       case "oil_blob":
         this.hazards.push({
-          id: Math.random(),
+          id: this.nextHazardId++,
           type: "oil",
           worldZ: this.playerZ - 80,
           laneOffset: this.playerX,
           timer: 16,
         });
         this.ctx.audio?.playDrop?.();
-        globalParticles.emitText("OIL SLICK DROPPED", 300, 500, "#0F172A", 12);
+        this.ctx.particles.emitText("OIL SLICK DROPPED", 300, 500, "#0F172A", 12);
         break;
 
       case "pulse_mine":
         this.hazards.push({
-          id: Math.random(),
+          id: this.nextHazardId++,
           type: "mine",
           worldZ: this.playerZ - 90,
           laneOffset: this.playerX,
           timer: 18,
         });
         this.ctx.audio?.playHit?.();
-        globalParticles.emitText("PULSE MINE ARMED", 300, 500, "#EF4444", 12);
+        this.ctx.particles.emitText("PULSE MINE ARMED", 300, 500, "#EF4444", 12);
         break;
 
       case "shield_core":
         this.hasShield = true;
         this.ctx.audio?.playRotate?.();
-        globalParticles.emitText("SHIELD ACTIVE", 300, 500, "#00F0FF", 12);
+        this.ctx.particles.emitText("SHIELD ACTIVE", 300, 500, "#00F0FF", 12);
         break;
 
       case "emp_burst":
@@ -568,8 +584,8 @@ export class PixelCircuitGame implements GameInstance {
           }
         }
         this.ctx.audio?.playExplosion?.();
-        globalParticles.emitBurst(300, 500, 40, ["#00F0FF", "#A855F7", "#FFFFFF"], 110, 360);
-        globalParticles.emitText("EMP DISRUPTOR!", 300, 460, "#A855F7", 16);
+        this.ctx.particles.emitBurst(300, 500, 40, ["#00F0FF", "#A855F7", "#FFFFFF"], 110, 360);
+        this.ctx.particles.emitText("EMP DISRUPTOR!", 300, 460, "#A855F7", 16);
         break;
 
       default:
@@ -596,10 +612,13 @@ export class PixelCircuitGame implements GameInstance {
         this.keyBrake = isPressed;
         break;
       case "ROTATE":
-      case "ACTION_SECONDARY":
         this.keyDrift = isPressed;
-        if (action === "ACTION_SECONDARY" && isPressed && !this.keyDrift) {
+        break;
+      case "ACTION_SECONDARY":
+        if (isPressed && this.heldItem) {
           this.triggerItem();
+        } else {
+          this.keyDrift = isPressed;
         }
         break;
       case "CONFIRM":
@@ -611,12 +630,26 @@ export class PixelCircuitGame implements GameInstance {
     }
   }
 
-  public pause(): void { this.isPaused = true; }
+  public pause(): void {
+    this.isPaused = true;
+    this.keyLeft = false;
+    this.keyRight = false;
+    this.keyAccel = false;
+    this.keyBrake = false;
+    this.keyDrift = false;
+  }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
-  public getLevel(): number { return 1; }
+  public getLevel(): number { return this.lap; }
   public getLives(): number { return 4 - this.rank; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "LAP", value: `${this.lap}/3`, accent: "cyan" },
+      { label: "POS", value: `P${this.rank}`, accent: "yellow" },
+      { label: "ITEM", value: this.heldItem ? this.heldItem.split("_")[0].toUpperCase() : "NONE" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -630,8 +663,8 @@ export class PixelCircuitGame implements GameInstance {
 
     pr.save();
     if (this.screenShake > 0) {
-      const shakeX = (Math.random() - 0.5) * this.screenShake * 16;
-      const shakeY = (Math.random() - 0.5) * this.screenShake * 16;
+      const shakeX = Math.sin(this.animTime * 53) * this.screenShake * 8;
+      const shakeY = Math.cos(this.animTime * 67) * this.screenShake * 8;
       pr.translate(shakeX, shakeY);
     }
 
@@ -835,8 +868,8 @@ export class PixelCircuitGame implements GameInstance {
     // --- 3. High-Speed Wind Particles ---
     if (this.speed > 1800) {
       for (let i = 0; i < 8; i++) {
-        const wx = Math.random() * w;
-        const wy = horizonY + Math.random() * (h - horizonY);
+        const wx = ((i * 79 + Math.floor(this.animTime * 420)) % w);
+        const wy = horizonY + ((i * 113 + Math.floor(this.animTime * 680)) % (h - horizonY));
         pr.drawLine(wx, wy, wx - (this.playerX * 10), wy + 16, "rgba(255, 255, 255, 0.4)", 2);
       }
     }
@@ -877,7 +910,7 @@ export class PixelCircuitGame implements GameInstance {
     }
 
     // Particle Bursts
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     pr.restore();
 

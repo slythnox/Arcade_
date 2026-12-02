@@ -7,7 +7,7 @@ import { Vector2 } from "../../core/math/vector";
 import type { Rectangle } from "../../core/types/geometry";
 import { clamp } from "../../core/math/interpolation";
 import { calculatePongPaddleReflection } from "./PongPhysics";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { HudMetric } from "../../core/types/game";
 
 export class PongGame implements GameInstance {
   private ctx!: GameContext;
@@ -55,6 +55,10 @@ export class PongGame implements GameInstance {
     this.rallyCount = 0;
     this.gameOver = false;
     this.isPaused = false;
+    this.playerMoveDir = 0;
+    this.playerPaddle.y = this.courtOffsetY + (this.courtHeight - this.playerPaddle.height) / 2;
+    this.aiPaddle.y = this.courtOffsetY + (this.courtHeight - this.aiPaddle.height) / 2;
+    this.ctx.particles.clear();
     this.resetBall(true);
   }
 
@@ -74,7 +78,7 @@ export class PongGame implements GameInstance {
   }
 
   public update(deltaTime: number): void {
-    globalParticles.update(deltaTime);
+    this.ctx.particles.update(deltaTime);
     if (this.gameOver || this.isPaused) return;
 
     if (this.serveTimer > 0) {
@@ -135,7 +139,7 @@ export class PongGame implements GameInstance {
         true
       );
       this.ctx.audio?.playHit?.();
-      globalParticles.emitBurst(
+      this.ctx.particles.emitBurst(
         this.playerPaddle.x + this.playerPaddle.width,
         this.ballPos.y,
         8,
@@ -161,7 +165,7 @@ export class PongGame implements GameInstance {
         false
       );
       this.ctx.audio?.playHit?.();
-      globalParticles.emitBurst(
+      this.ctx.particles.emitBurst(
         this.aiPaddle.x,
         this.ballPos.y,
         8,
@@ -175,10 +179,10 @@ export class PongGame implements GameInstance {
     if (this.ballPos.x - this.ballRadius >= this.courtOffsetX + this.courtWidth) {
       this.playerScore++;
       this.ctx.audio?.playCoin?.();
-      globalParticles.emitText("+1 POINT", this.courtOffsetX + this.courtWidth / 2, this.courtOffsetY + 100, "#ffd84d", 20);
+      this.ctx.particles.emitText("+1 POINT", this.courtOffsetX + this.courtWidth / 2, this.courtOffsetY + 100, "#ffd84d", 20);
       if (this.playerScore >= this.winningScore) {
         this.gameOver = true;
-        this.ctx.session.setStatus("game-over");
+        this.ctx.session.endSession("won");
         this.ctx.audio?.playVictory?.();
       } else {
         this.resetBall(false);
@@ -191,7 +195,7 @@ export class PongGame implements GameInstance {
       this.ctx.audio?.playGameOver?.();
       if (this.aiScore >= this.winningScore) {
         this.gameOver = true;
-        this.ctx.session.setStatus("game-over");
+        this.ctx.session.endSession("lost");
       } else {
         this.resetBall(true);
       }
@@ -210,13 +214,23 @@ export class PongGame implements GameInstance {
 
   public pause(): void {
     this.isPaused = true;
+    this.playerMoveDir = 0;
   }
 
   public resume(): void {
     this.isPaused = false;
   }
 
-  public destroy(): void {}
+  public destroy(): void {
+    this.ctx?.particles?.clear();
+  }
+
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "MATCH", value: `${this.playerScore}-${this.aiScore}`, accent: "cyan" },
+      { label: "RALLY", value: this.rallyCount, accent: "yellow" },
+    ];
+  }
 
   public getScore(): number {
     return this.playerScore * 100 + this.rallyCount * 10;
@@ -293,7 +307,7 @@ export class PongGame implements GameInstance {
     });
 
     // Render Particles & Score Text Popups
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // Game Over Overlay
     if (this.gameOver) {

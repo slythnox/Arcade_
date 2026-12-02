@@ -8,7 +8,7 @@ import type { Rectangle } from "../../core/types/geometry";
 import { clamp } from "../../core/math/interpolation";
 import { testBallBrickCollision, calculatePaddleReflection } from "./BreakoutPhysics";
 import { generateBreakoutLevel, type Brick } from "./BreakoutLevel";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { HudMetric } from "../../core/types/game";
 
 export class BreakoutGame implements GameInstance {
   private ctx!: GameContext;
@@ -53,8 +53,10 @@ export class BreakoutGame implements GameInstance {
     this.score = 0;
     this.level = 1;
     this.lives = 3;
+    this.paddleMoveDir = 0;
     this.gameOver = false;
     this.isPaused = false;
+    this.ctx.particles.clear();
     this.initLevel();
   }
 
@@ -88,7 +90,7 @@ export class BreakoutGame implements GameInstance {
   }
 
   public update(deltaTime: number): void {
-    globalParticles.update(deltaTime);
+    this.ctx.particles.update(deltaTime);
     if (this.gameOver || this.isPaused) return;
 
     // Move paddle
@@ -137,7 +139,7 @@ export class BreakoutGame implements GameInstance {
       this.ctx.audio?.playGameOver?.();
       if (this.lives <= 0) {
         this.gameOver = true;
-        this.ctx.session.setStatus("game-over");
+        this.ctx.session.endSession("lost");
       } else {
         this.resetBall();
       }
@@ -178,7 +180,7 @@ export class BreakoutGame implements GameInstance {
         if (brick.isStone) {
           // Unbreakable stone obstacle
           this.ctx.audio?.playHit?.();
-          globalParticles.emitBurst(
+          this.ctx.particles.emitBurst(
             brick.x + brick.width / 2,
             brick.y + brick.height / 2,
             6,
@@ -190,7 +192,7 @@ export class BreakoutGame implements GameInstance {
           // Multi-hit reinforced brick
           brick.hitsRemaining--;
           this.ctx.audio?.playHit?.();
-          globalParticles.emitBurst(
+          this.ctx.particles.emitBurst(
             brick.x + brick.width / 2,
             brick.y + brick.height / 2,
             8,
@@ -205,7 +207,7 @@ export class BreakoutGame implements GameInstance {
           this.score += pts;
           this.ctx.audio?.playCoin?.();
 
-          globalParticles.emitBurst(
+          this.ctx.particles.emitBurst(
             brick.x + brick.width / 2,
             brick.y + brick.height / 2,
             14,
@@ -213,7 +215,7 @@ export class BreakoutGame implements GameInstance {
             60,
             240
           );
-          globalParticles.emitText(`+${pts}`, brick.x + brick.width / 2, brick.y, "#FFD700", 14);
+          this.ctx.particles.emitText(`+${pts}`, brick.x + brick.width / 2, brick.y, "#FFD700", 14);
         }
 
         break;
@@ -248,6 +250,7 @@ export class BreakoutGame implements GameInstance {
 
   public pause(): void {
     this.isPaused = true;
+    this.paddleMoveDir = 0;
   }
 
   public resume(): void {
@@ -256,6 +259,12 @@ export class BreakoutGame implements GameInstance {
 
   public destroy(): void {
     this.bricks = [];
+    this.ctx?.particles?.clear();
+  }
+
+  public getTelemetry(): HudMetric[] {
+    const remaining = this.bricks.filter((b) => !b.destroyed && !b.isStone).length;
+    return [{ label: "BRICKS", value: remaining, accent: "cyan" }];
   }
 
   public getScore(): number {
@@ -300,7 +309,7 @@ export class BreakoutGame implements GameInstance {
       false
     );
 
-    // Render all small dense bricks with beveled edges
+    // Render all small dense bricks with beveled edges & crack/armor cues
     for (const brick of this.bricks) {
       if (!brick.destroyed) {
         pr.drawPixelRect(
@@ -312,6 +321,11 @@ export class BreakoutGame implements GameInstance {
           brick.glow,
           "rgba(0, 0, 0, 0.45)"
         );
+        if (brick.hitsRemaining && brick.hitsRemaining > 1) {
+          pr.drawRect(brick.x + 2, brick.y + 2, brick.width - 4, brick.height - 4, "#FFFFFF", false);
+        } else if (!brick.isStone && brick.hitsRemaining === 1 && brick.points >= 200) {
+          pr.drawLine(brick.x + 4, brick.y + 2, brick.x + brick.width - 4, brick.y + brick.height - 2, "#0F172A", 1);
+        }
       }
     }
 
@@ -339,7 +353,7 @@ export class BreakoutGame implements GameInstance {
     }
 
     // Render Particles & Floating Text
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // Game Over Overlay
     if (this.gameOver) {

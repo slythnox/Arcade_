@@ -4,6 +4,25 @@ import type { CarPhysicsState, CircuitDefinition, SkidMark, SmokeParticle, Crash
 import type { TrackSpline } from "./spline";
 
 export class HotlapRenderer {
+  private static pathCache = new Map<string, Path2D>();
+
+  private static getTrackPath(circuitId: string, spline: TrackSpline): Path2D | null {
+    const cached = HotlapRenderer.pathCache.get(circuitId);
+    if (cached) return cached;
+    if (typeof Path2D === "undefined") return null;
+    const samples = spline.samples;
+    const n = samples.length;
+    if (n < 3) return null;
+    const path = new Path2D();
+    path.moveTo(samples[0].pos.x, samples[0].pos.y);
+    for (let i = 1; i < n; i++) {
+      path.lineTo(samples[i].pos.x, samples[i].pos.y);
+    }
+    path.closePath();
+    HotlapRenderer.pathCache.set(circuitId, path);
+    return path;
+  }
+
   public static renderTrack(
     renderer: Renderer,
     spline: TrackSpline,
@@ -30,13 +49,12 @@ export class HotlapRenderer {
     ctx.scale(zoom, zoom);
     ctx.translate(-cameraX, -cameraY);
 
-    // 2. Build the smooth centerline spline Path2D
-    const trackPath = new Path2D();
-    trackPath.moveTo(samples[0].pos.x, samples[0].pos.y);
-    for (let i = 1; i < n; i++) {
-      trackPath.lineTo(samples[i].pos.x, samples[i].pos.y);
+    // 2. Reuse cached smooth centerline spline Path2D
+    const trackPath = HotlapRenderer.getTrackPath(circuit.id, spline);
+    if (!trackPath) {
+      ctx.restore();
+      return;
     }
-    trackPath.closePath();
 
     // 3. Draw Outer Barrier / Runoff Border
     ctx.lineCap = "round";
@@ -421,9 +439,10 @@ export class HotlapRenderer {
     ctx.fillRect(17, -13.5, 4, 2);
     ctx.fillRect(17, 11.5, 4, 2);
 
-    // 10. Exhaust Flames (animated on throttle)
+    // 10. Exhaust Flames (deterministic flicker on throttle)
     if (!isGhost && !car.isCrashed && car.exhaustFlame > 0.1) {
-      const flameLen = 5 + Math.random() * 9 * car.exhaustFlame;
+      const flicker = 0.5 + 0.5 * Math.sin(car.pos.x * 0.25 + car.pos.y * 0.25 + car.speed * 0.15);
+      const flameLen = 5 + flicker * 9 * car.exhaustFlame;
       ctx.fillStyle = "#ffd84d";
       ctx.fillRect(-24 - flameLen, -2, flameLen, 4);
       ctx.fillStyle = "#ff7a45";

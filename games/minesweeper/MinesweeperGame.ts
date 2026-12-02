@@ -2,7 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import type { GridCoord } from "../../core/types/geometry";
 import { MinesweeperBoard } from "./MinesweeperBoard";
 import { revealCell, chordCell, toggleFlag } from "./MinesweeperLogic";
@@ -21,10 +21,6 @@ export class MinesweeperGame implements GameInstance {
   private isPaused: boolean = false;
   private detonatedMine: GridCoord | null = null;
 
-  private boundPointerDown?: (e: MouseEvent | PointerEvent) => void;
-  private boundPointerMove?: (e: MouseEvent | PointerEvent) => void;
-  private boundContextMenu?: (e: MouseEvent) => void;
-
   constructor() {
     this.board = new MinesweeperBoard(10, 10, 15);
   }
@@ -32,77 +28,19 @@ export class MinesweeperGame implements GameInstance {
   public init(ctx: GameContext): void {
     this.ctx = ctx;
     this.reset();
-    this.attachMouseHandlers();
   }
 
-  private attachMouseHandlers(): void {
-    const canvas = (this.ctx.renderer as PixelRenderer).getContext?.()?.canvas;
-    if (!canvas) return;
-
-    this.boundPointerDown = (e: MouseEvent | PointerEvent) => {
-      if (this.isPaused) return;
-      const coord = this.getGridCoordFromPointer(e, canvas);
-      if (!coord) return;
-
-      this.cursor = { ...coord };
-
-      if (this.gameOver || this.isWon) {
-        if (e.button === 0) {
-          this.reset();
-        }
-        return;
-      }
-
-      if (e.button === 0) {
-        // Left Click: Reveal or Chord
-        const cell = this.board.grid[coord.row][coord.col];
-        if (cell.isRevealed && cell.neighborMines > 0) {
-          this.handleChord(coord);
-        } else {
-          this.handleReveal(coord);
-        }
-      } else if (e.button === 2) {
-        // Right Click: Toggle Flag
-        this.handleFlag(coord);
-      }
-    };
-
-    this.boundPointerMove = (e: MouseEvent | PointerEvent) => {
-      if (this.isPaused || this.gameOver || this.isWon) return;
-      const coord = this.getGridCoordFromPointer(e, canvas);
-      if (coord) {
-        this.hoveredCell = coord;
-        this.cursor = { ...coord };
-      } else {
-        this.hoveredCell = null;
-      }
-    };
-
-    this.boundContextMenu = (e: MouseEvent) => {
-      e.preventDefault();
-    };
-
-    canvas.addEventListener("pointerdown", this.boundPointerDown);
-    canvas.addEventListener("pointermove", this.boundPointerMove);
-    canvas.addEventListener("contextmenu", this.boundContextMenu);
-  }
-
-  private getGridCoordFromPointer(e: MouseEvent | PointerEvent, canvas: HTMLCanvasElement): GridCoord | null {
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-
-    const canvasX = (e.clientX - rect.left) * scaleX;
-    const canvasY = (e.clientY - rect.top) * scaleY;
-
+  private getGridCoordFromPoint(x: number, y: number): GridCoord | null {
+    const logicalW = this.ctx.renderer.getWidth();
+    const logicalH = this.ctx.renderer.getHeight();
     const cellSize = 54;
     const boardWidth = this.board.cols * cellSize;
     const boardHeight = this.board.rows * cellSize;
-    const offX = Math.floor((canvas.width - boardWidth) / 2);
-    const offY = Math.floor((canvas.height - boardHeight) / 2) + 12;
+    const offX = Math.floor((logicalW - boardWidth) / 2);
+    const offY = Math.floor((logicalH - boardHeight) / 2) + 12;
 
-    const col = Math.floor((canvasX - offX) / cellSize);
-    const row = Math.floor((canvasY - offY) / cellSize);
+    const col = Math.floor((x - offX) / cellSize);
+    const row = Math.floor((y - offY) / cellSize);
 
     if (col >= 0 && col < this.board.cols && row >= 0 && row < this.board.rows) {
       return { col, row };
@@ -124,9 +62,48 @@ export class MinesweeperGame implements GameInstance {
     this.isWon = false;
     this.isPaused = false;
     this.detonatedMine = null;
+    this.ctx.particles.clear();
   }
 
-  public update(_deltaTime: number): void {}
+  public update(deltaTime: number): void {
+    this.ctx.particles.update(deltaTime);
+    if (this.isPaused) return;
+
+    const ptr = this.ctx.input.getPointer();
+    if (!ptr.isInside) {
+      this.hoveredCell = null;
+      return;
+    }
+
+    const coord = this.getGridCoordFromPoint(ptr.x, ptr.y);
+    if (!this.gameOver && !this.isWon) {
+      this.hoveredCell = coord;
+      if (coord) this.cursor = { ...coord };
+    } else {
+      this.hoveredCell = null;
+    }
+
+    if (ptr.justPressed) {
+      if (this.gameOver || this.isWon) {
+        if (ptr.button === 0) {
+          this.reset();
+        }
+        return;
+      }
+
+      if (!coord) return;
+      if (ptr.button === 2) {
+        this.handleFlag(coord);
+      } else if (ptr.button === 0) {
+        const cell = this.board.grid[coord.row][coord.col];
+        if (cell.isRevealed && cell.neighborMines > 0) {
+          this.handleChord(coord);
+        } else {
+          this.handleReveal(coord);
+        }
+      }
+    }
+  }
 
   private handleReveal(coord: GridCoord = this.cursor): void {
     if (this.gameOver || this.isWon || this.isPaused) return;
@@ -139,7 +116,7 @@ export class MinesweeperGame implements GameInstance {
     if (result.hitMine) {
       this.gameOver = true;
       this.detonatedMine = { ...coord };
-      this.ctx.session.setStatus("game-over");
+      this.ctx.session.endSession("lost");
       this.ctx.audio.playExplosion();
     } else {
       if (result.revealedCount > 0) {
@@ -158,7 +135,8 @@ export class MinesweeperGame implements GameInstance {
     const result = chordCell(this.board, coord);
     if (result.hitMine) {
       this.gameOver = true;
-      this.ctx.session.setStatus("game-over");
+      this.detonatedMine = { ...coord };
+      this.ctx.session.endSession("lost");
       this.ctx.audio.playExplosion();
     } else {
       if (result.revealedCount > 0) {
@@ -182,12 +160,18 @@ export class MinesweeperGame implements GameInstance {
   private handleVictory(): void {
     this.isWon = true;
     this.score += 2500;
-    this.ctx.session.setStatus("ready");
     this.ctx.audio.playVictory();
+    this.ctx.particles.emitBurst(300, 350, 40, ["#FFD84D", "#4ADE80", "#FFFFFF"], 80, 240);
+    this.ctx.session.endSession("won");
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (!isPressed || this.gameOver || this.isPaused) return;
+    if (!isPressed || this.isPaused) return;
+    if (action === "RESTART") {
+      this.reset();
+      return;
+    }
+    if (this.gameOver || this.isWon) return;
 
     switch (action) {
       case "MOVE_UP":
@@ -206,7 +190,7 @@ export class MinesweeperGame implements GameInstance {
         this.cursor.col = Math.min(this.board.cols - 1, this.cursor.col + 1);
         this.ctx.audio.playMove();
         break;
-      case "ACTION_PRIMARY": // Click / Reveal / Chord
+      case "ACTION_PRIMARY":
         {
           const cell = this.board.grid[this.cursor.row][this.cursor.col];
           if (cell.isRevealed && cell.neighborMines > 0) {
@@ -216,7 +200,7 @@ export class MinesweeperGame implements GameInstance {
           }
         }
         break;
-      case "ACTION_SECONDARY": // Flag
+      case "ACTION_SECONDARY":
         this.handleFlag(this.cursor);
         break;
     }
@@ -231,12 +215,7 @@ export class MinesweeperGame implements GameInstance {
   }
 
   public destroy(): void {
-    const canvas = (this.ctx?.renderer as PixelRenderer)?.getContext?.()?.canvas;
-    if (canvas) {
-      if (this.boundPointerDown) canvas.removeEventListener("pointerdown", this.boundPointerDown);
-      if (this.boundPointerMove) canvas.removeEventListener("pointermove", this.boundPointerMove);
-      if (this.boundContextMenu) canvas.removeEventListener("contextmenu", this.boundContextMenu);
-    }
+    this.ctx.particles.clear();
   }
 
   public getScore(): number {
@@ -245,6 +224,13 @@ export class MinesweeperGame implements GameInstance {
 
   public getLevel(): number {
     return this.level;
+  }
+
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "MINES", value: Math.max(0, this.board.totalMines - this.flagsPlaced), accent: "cyan" },
+      { label: "FLAGS", value: this.flagsPlaced },
+    ];
   }
 
   public render(renderer: Renderer): void {
@@ -401,5 +387,7 @@ export class MinesweeperGame implements GameInstance {
         font: "monospace",
       });
     }
+
+    this.ctx.particles.render(pr);
   }
 }

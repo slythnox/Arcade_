@@ -2,8 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { GameAction, HudMetric } from "../../core/types/game";
 
 interface ICBMMissile {
   id: number;
@@ -166,60 +165,36 @@ export class MissileCommandGame implements GameInstance {
   private gameOver: boolean = false;
   private isPaused: boolean = false;
   private animTime: number = 0;
-
-  private boundPointerMove?: (e: MouseEvent | PointerEvent) => void;
-  private boundPointerDown?: (e: MouseEvent | PointerEvent) => void;
+  private nextEntityId: number = 1;
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
-    this.initStars();
     this.reset();
-    this.attachPointerControls();
   }
 
   private initStars(): void {
     this.stars = [];
     for (let i = 0; i < 75; i++) {
       this.stars.push({
-        x: Math.random() * 600,
-        y: Math.random() * 460,
-        size: Math.random() > 0.8 ? 2 : 1,
-        twinkle: Math.random() * Math.PI * 2,
+        x: this.ctx.random.next() * 600,
+        y: this.ctx.random.next() * 460,
+        size: this.ctx.random.next() > 0.8 ? 2 : 1,
+        twinkle: this.ctx.random.next() * Math.PI * 2,
       });
     }
   }
 
-  private attachPointerControls(): void {
-    const canvas = (this.ctx.renderer as PixelRenderer).getContext?.()?.canvas;
-    if (!canvas) return;
-
-    this.boundPointerMove = (e: MouseEvent | PointerEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      const scaleX = canvas.width / rect.width;
-      const scaleY = canvas.height / rect.height;
-      this.crosshairX = (e.clientX - rect.left) * scaleX;
-      this.crosshairY = Math.min(560, (e.clientY - rect.top) * scaleY);
-    };
-
-    this.boundPointerDown = (e: MouseEvent | PointerEvent) => {
-      if (e.button === 0) {
-        const rect = canvas.getBoundingClientRect();
-        const scaleX = canvas.width / rect.width;
-        const scaleY = canvas.height / rect.height;
-        this.crosshairX = (e.clientX - rect.left) * scaleX;
-        this.crosshairY = Math.min(560, (e.clientY - rect.top) * scaleY);
-        this.launchInterceptor(this.crosshairX, this.crosshairY);
-      }
-    };
-
-    canvas.addEventListener("pointermove", this.boundPointerMove);
-    canvas.addEventListener("pointerdown", this.boundPointerDown);
-  }
-
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
+    this.nextEntityId = 1;
+    this.ctx.particles.clear();
+    this.initStars();
     this.crosshairX = 300;
     this.crosshairY = 280;
+    this.moveLeft = false;
+    this.moveRight = false;
+    this.moveUp = false;
+    this.moveDown = false;
 
     this.icbms = [];
     this.interceptors = [];
@@ -254,7 +229,7 @@ export class MissileCommandGame implements GameInstance {
   }
 
   private spawnICBM(): void {
-    const startX = 30 + Math.random() * 540;
+    const startX = 30 + this.ctx.random.next() * 540;
     const startY = 20;
 
     const aliveTargets = [
@@ -263,10 +238,10 @@ export class MissileCommandGame implements GameInstance {
     ];
 
     let targetX = 300;
-    if (aliveTargets.length > 0 && Math.random() > 0.2) {
-      targetX = aliveTargets[Math.floor(Math.random() * aliveTargets.length)];
+    if (aliveTargets.length > 0 && this.ctx.random.next() > 0.2) {
+      targetX = aliveTargets[Math.floor(this.ctx.random.next() * aliveTargets.length)];
     } else {
-      targetX = 40 + Math.random() * 520;
+      targetX = 40 + this.ctx.random.next() * 520;
     }
     const targetY = 580;
 
@@ -274,7 +249,7 @@ export class MissileCommandGame implements GameInstance {
     const speed = 80 + Math.min(180, this.wave * 12);
 
     this.icbms.push({
-      id: Math.random(),
+      id: this.nextEntityId++,
       startX,
       startY,
       currentX: startX,
@@ -307,7 +282,7 @@ export class MissileCommandGame implements GameInstance {
     const angle = Math.atan2(targetY - startY, targetX - startX);
 
     this.interceptors.push({
-      id: Math.random(),
+      id: this.nextEntityId++,
       siloIndex: this.silos.indexOf(bestSilo as any),
       startX,
       startY,
@@ -324,13 +299,22 @@ export class MissileCommandGame implements GameInstance {
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
     if (this.gameOver || this.isPaused) return;
 
-    this.animTime += dt;
-    if (this.screenShake > 0) this.screenShake -= dt * 3;
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.isInside) {
+      this.crosshairX = Math.max(20, Math.min(580, ptr.x));
+      this.crosshairY = Math.max(60, Math.min(560, ptr.y));
+      if (ptr.justPressed) {
+        this.launchInterceptor(this.crosshairX, this.crosshairY);
+      }
+    }
 
-    // Smooth, Majestic Day/Night Progression (0.0 to 1.0)
+    this.animTime += dt;
+    if (this.screenShake > 0) this.screenShake = Math.max(0, this.screenShake - dt * 3);
+
+    // Smooth Day/Night Progression (0.0 to 1.0)
     this.dayTimeProgress = (this.dayTimeProgress + dt / this.dayCycleDuration) % 1.0;
 
     // Keyboard crosshair adjustment
@@ -349,7 +333,7 @@ export class MissileCommandGame implements GameInstance {
     if (this.spawnTimer >= spawnRate) {
       this.spawnTimer = 0;
       this.spawnICBM();
-      if (this.wave > 3 && Math.random() > 0.6) {
+      if (this.wave > 3 && this.ctx.random.next() > 0.6) {
         this.spawnICBM();
       }
     }
@@ -364,7 +348,7 @@ export class MissileCommandGame implements GameInstance {
 
       if (curDist >= totalDist || totalDist < 6) {
         this.explosions.push({
-          id: Math.random(),
+          id: this.nextEntityId++,
           x: m.targetX,
           y: m.targetY,
           radius: 6,
@@ -426,8 +410,8 @@ export class MissileCommandGame implements GameInstance {
           this.totalIntercepts++;
           this.ctx.audio?.playHit?.();
 
-          globalParticles.emitBurst(m.currentX, m.currentY, 20, ["#FFD84D", "#F97316", "#EF4444", "#FFFFFF"], 70, 220);
-          globalParticles.emitText(dist < exp.radius * 0.4 ? "SKILL SHOT! +150" : "+100", m.currentX, m.currentY - 14, "#FACC15", 13);
+          this.ctx.particles.emitBurst(m.currentX, m.currentY, 20, ["#FFD84D", "#F97316", "#EF4444", "#FFFFFF"], 70, 220);
+          this.ctx.particles.emitText(dist < exp.radius * 0.4 ? "SKILL SHOT! +150" : "+100", m.currentX, m.currentY - 14, "#FACC15", 13);
           if (dist < exp.radius * 0.4) this.score += 50;
           break;
         }
@@ -443,7 +427,7 @@ export class MissileCommandGame implements GameInstance {
         this.screenShake = 0.5;
         this.ctx.audio?.playExplosion?.();
 
-        globalParticles.emitBurst(m.currentX, 580, 28, ["#EF4444", "#F59E0B", "#1E293B", "#FFFFFF"], 90, 280);
+        this.ctx.particles.emitBurst(m.currentX, 580, 28, ["#EF4444", "#F59E0B", "#1E293B", "#FFFFFF"], 90, 280);
 
         for (const s of this.silos) {
           if (s.alive && Math.abs(m.currentX - s.x) < 32) {
@@ -461,7 +445,7 @@ export class MissileCommandGame implements GameInstance {
 
         if (!this.silos.some((s) => s.alive)) {
           this.gameOver = true;
-          this.ctx.session.setStatus("game-over");
+          this.ctx.session.endSession("lost");
           this.ctx.audio?.playGameOver?.();
         }
       }
@@ -474,7 +458,7 @@ export class MissileCommandGame implements GameInstance {
       for (const s of this.silos) {
         if (s.alive && s.health < s.maxHealth) s.health++;
       }
-      globalParticles.emitText(`WAVE ${this.wave} SECTOR SECURED!`, 300, 300, "#22C55E", 20);
+      this.ctx.particles.emitText(`WAVE ${this.wave} SECTOR SECURED!`, 300, 300, "#22C55E", 20);
     }
   }
 
@@ -489,18 +473,25 @@ export class MissileCommandGame implements GameInstance {
     if (action === "RESTART" && isPressed) this.reset();
   }
 
-  public pause(): void { this.isPaused = true; }
-  public resume(): void { this.isPaused = false; }
-  public destroy(): void {
-    if (this.boundPointerMove || this.boundPointerDown) {
-      const canvas = (this.ctx.renderer as PixelRenderer).getContext?.()?.canvas;
-      if (this.boundPointerMove) canvas?.removeEventListener("pointermove", this.boundPointerMove);
-      if (this.boundPointerDown) canvas?.removeEventListener("pointerdown", this.boundPointerDown);
-    }
+  public pause(): void {
+    this.isPaused = true;
+    this.moveLeft = false;
+    this.moveRight = false;
+    this.moveUp = false;
+    this.moveDown = false;
   }
+  public resume(): void { this.isPaused = false; }
+  public destroy(): void { this.ctx.particles.clear(); }
 
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.wave; }
+  public getLives(): number { return this.silos.filter((s) => s.alive).length; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "WAVE", value: this.wave, accent: "cyan" },
+      { label: "SILOS", value: `${this.silos.filter((s) => s.alive).length}/3`, accent: "yellow" },
+    ];
+  }
 
   private getInterpolatedAtmosphere(t: number) {
     // Find the two keyframes to interpolate between
@@ -546,8 +537,8 @@ export class MissileCommandGame implements GameInstance {
 
     pr.save();
     if (this.screenShake > 0) {
-      const sx = (Math.random() - 0.5) * this.screenShake * 12;
-      const sy = (Math.random() - 0.5) * this.screenShake * 12;
+      const sx = Math.sin(this.animTime * 59) * this.screenShake * 6;
+      const sy = Math.cos(this.animTime * 71) * this.screenShake * 6;
       pr.translate(sx, sy);
     }
 
@@ -757,7 +748,7 @@ export class MissileCommandGame implements GameInstance {
     }
 
     // Particle Bursts
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // --- 11. Tactical Targeting Reticle ---
     pr.drawCircle(this.crosshairX, this.crosshairY, 12, "rgba(0, 0, 0, 0.4)", false);

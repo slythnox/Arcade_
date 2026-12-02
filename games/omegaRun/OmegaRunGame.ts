@@ -2,8 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import { drawRunnerBehindSprite } from "./runnerSprite";
 
 type ObstacleType = "barrier" | "jump_bar" | "barrel" | "crystal";
@@ -59,10 +58,11 @@ export class OmegaRunGame implements GameInstance {
     this.obstacles = [];
     this.spawnTimer = 0;
     this.animTime = 0;
+    this.ctx.particles.clear();
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
     if (this.gameOver || this.isPaused) return;
     this.animTime += dt;
 
@@ -84,7 +84,7 @@ export class OmegaRunGame implements GameInstance {
       if (this.playerY <= 0) {
         this.playerY = 0;
         this.playerVy = 0;
-        globalParticles.emitBurst(this.playerX, 600, 6, ["#F97316", "#FED7AA"], 30, 100);
+        this.ctx.particles.emitBurst(this.playerX, 600, 6, ["#F97316", "#FED7AA"], 30, 100);
       }
     }
 
@@ -126,8 +126,8 @@ export class OmegaRunGame implements GameInstance {
             this.coins++;
             this.score += 250 * this.level;
             this.ctx.audio?.playCoin?.();
-            globalParticles.emitBurst(this.playerX, 560 - this.playerY, 14, ["#FFD84D", "#FFFFFF", "#F59E0B"], 60, 200);
-            globalParticles.emitText("+250", this.playerX, 520, "#FFD84D", 14);
+            this.ctx.particles.emitBurst(this.playerX, 560 - this.playerY, 14, ["#FFD84D", "#FFFFFF", "#F59E0B"], 60, 200);
+            this.ctx.particles.emitText("+250", this.playerX, 520, "#FFD84D", 14);
             this.obstacles.splice(i, 1);
             continue;
           } else if (obs.type === "jump_bar") {
@@ -158,14 +158,17 @@ export class OmegaRunGame implements GameInstance {
   private handleCrash(): void {
     if (this.gameOver) return;
     this.gameOver = true;
-    this.ctx.session.setStatus("game-over");
+    this.ctx.session.endSession("lost");
     this.ctx.audio?.playExplosion?.();
-    globalParticles.emitBurst(this.playerX, 580 - this.playerY, 28, ["#EA580C", "#EF4444", "#FDBA74", "#FFFFFF"], 90, 300);
+    this.ctx.particles.emitBurst(this.playerX, 580 - this.playerY, 28, ["#EA580C", "#EF4444", "#FDBA74", "#FFFFFF"], 90, 300);
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (!isPressed || this.gameOver || this.isPaused) {
-      if (action === "RESTART" && isPressed) this.reset();
+    if (!isPressed || this.isPaused) return;
+    if (this.gameOver) {
+      if (action === "RESTART" || action === "ACTION_PRIMARY" || action === "CONFIRM") {
+        this.reset();
+      }
       return;
     }
 
@@ -188,7 +191,7 @@ export class OmegaRunGame implements GameInstance {
         if (this.playerY === 0 && !this.isSliding) {
           this.playerVy = 620;
           this.ctx.audio?.playJump?.();
-          globalParticles.emitBurst(this.playerX, 600, 8, ["#EA580C", "#FFFFFF"], 40, 140);
+          this.ctx.particles.emitBurst(this.playerX, 600, 8, ["#EA580C", "#FFFFFF"], 40, 140);
         }
         break;
       case "MOVE_DOWN":
@@ -199,7 +202,7 @@ export class OmegaRunGame implements GameInstance {
           this.slideTimer = 0.5;
           if (this.playerY > 0) this.playerVy = -900; // fast slam down
           this.ctx.audio?.playRotate?.();
-          globalParticles.emitBurst(this.playerX, 600, 6, ["#93C5FD", "#FFFFFF"], 30, 120);
+          this.ctx.particles.emitBurst(this.playerX, 600, 6, ["#93C5FD", "#FFFFFF"], 30, 120);
         }
         break;
       case "RESTART":
@@ -210,9 +213,15 @@ export class OmegaRunGame implements GameInstance {
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "DIST", value: `${Math.floor(this.distance / 10)}m`, accent: "yellow" },
+      { label: "GEMS", value: this.coins, accent: "cyan" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -325,8 +334,8 @@ export class OmegaRunGame implements GameInstance {
       }
     }
 
-    // 4. Render Global Particle Bursts
-    globalParticles.render(pr);
+    // 4. Render Particle Bursts
+    this.ctx.particles.render(pr);
 
     // 5. Draw Athletic Runner Character from Behind POV (Matching User Image)
     const px = this.playerX;

@@ -2,7 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import type { GridCoord } from "../../core/types/geometry";
 
 interface FlippingDisc {
@@ -165,19 +165,40 @@ export class ReversiGame implements GameInstance {
     if (p1 > p2) {
       this.winner = 1;
       this.ctx.audio.playVictory();
-      this.ctx.session.setStatus("ready");
+      this.ctx.session.endSession("won");
     } else if (p2 > p1) {
       this.winner = 2;
       this.ctx.audio.playGameOver();
-      this.ctx.session.setStatus("game-over");
+      this.ctx.session.endSession("lost");
     } else {
       this.winner = "draw";
-      this.ctx.session.setStatus("ready");
+      this.ctx.session.endSession("lost");
     }
   }
 
   public update(dt: number): void {
+    this.ctx.particles.update(dt);
     if (this.isPaused || this.winner !== null) return;
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed && this.turn === "player") {
+      const cellSize = 62;
+      const offX = Math.floor((600 - this.size * cellSize) / 2);
+      const offY = 110;
+      const col = Math.floor((ptr.x - offX) / cellSize);
+      const row = Math.floor((ptr.y - offY) / cellSize);
+      if (col >= 0 && col < this.size && row >= 0 && row < this.size) {
+        this.cursor = { col, row };
+        if (this.placeDisc(row, col, 1)) {
+          if (this.hasLegalMoves(2)) {
+            this.turn = "ai";
+            this.aiThinkingTimer = 0;
+          } else if (!this.hasLegalMoves(1)) {
+            this.checkEndGame();
+          }
+        }
+      }
+    }
 
     // Update Flipping Discs Animation
     for (let i = this.flippingDiscs.length - 1; i >= 0; i--) {
@@ -200,6 +221,10 @@ export class ReversiGame implements GameInstance {
 
   public handleInput(action: GameAction, isPressed: boolean): void {
     if (!isPressed || this.isPaused) return;
+    if (action === "RESTART") {
+      this.reset();
+      return;
+    }
 
     if (action === "MOVE_LEFT") this.cursor.col = Math.max(0, this.cursor.col - 1);
     if (action === "MOVE_RIGHT") this.cursor.col = Math.min(this.size - 1, this.cursor.col + 1);
@@ -216,15 +241,27 @@ export class ReversiGame implements GameInstance {
         }
       }
     }
-
-    if (action === "RESTART") this.reset();
   }
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return 1; }
+  public getTelemetry(): HudMetric[] {
+    let p1 = 0;
+    let p2 = 0;
+    for (let r = 0; r < this.size; r++) {
+      for (let c = 0; c < this.size; c++) {
+        if (this.board[r]?.[c] === 1) p1++;
+        if (this.board[r]?.[c] === 2) p2++;
+      }
+    }
+    return [
+      { label: "DISCS", value: `${p1}-${p2}`, accent: "cyan" },
+      { label: "TURN", value: this.turn.toUpperCase(), accent: "yellow" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;

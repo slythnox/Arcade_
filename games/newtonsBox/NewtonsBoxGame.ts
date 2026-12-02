@@ -2,7 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import type { GridCoord } from "../../core/types/geometry";
 
 interface Box {
@@ -10,16 +10,7 @@ interface Box {
   row: number;
 }
 
-interface Particle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  life: number;
-  color: string;
-}
-
-const LEVEL_CONFIGS = [
+export const LEVEL_CONFIGS = [
   {
     walls: [[2,3], [5,4], [4,2]],
     goals: [{ col: 6, row: 1 }, { col: 6, row: 6 }],
@@ -33,15 +24,15 @@ const LEVEL_CONFIGS = [
     start: { col: 1, row: 1 },
   },
   {
-    walls: [[3,1], [3,6], [4,3], [4,4]],
+    walls: [[3,1], [3,6], [4,4], [6,3]],
     goals: [{ col: 6, row: 2 }, { col: 6, row: 5 }],
-    boxes: [{ col: 2, row: 3 }, { col: 2, row: 4 }],
+    boxes: [{ col: 3, row: 2 }, { col: 3, row: 4 }],
     start: { col: 1, row: 2 },
   },
   {
-    walls: [[1,4], [6,3], [3,5], [4,2]],
+    walls: [[1,3], [3,4], [6,1], [6,6]],
     goals: [{ col: 5, row: 1 }, { col: 5, row: 6 }, { col: 1, row: 5 }],
-    boxes: [{ col: 2, row: 2 }, { col: 3, row: 3 }, { col: 4, row: 4 }],
+    boxes: [{ col: 2, row: 3 }, { col: 4, row: 4 }, { col: 5, row: 3 }],
     start: { col: 1, row: 1 },
   },
   {
@@ -58,12 +49,13 @@ export class NewtonsBoxGame implements GameInstance {
   private walls: boolean[][] = [];
   private goals: GridCoord[] = [];
   private boxes: Box[] = [];
-  private particles: Particle[] = [];
   private playerPos: GridCoord = { col: 1, row: 1 };
   private moves: number = 0;
   private score: number = 0;
   private level: number = 1;
   private isWon: boolean = false;
+  private isCampaignWon: boolean = false;
+  private winTimer: number = 0;
   private isPaused: boolean = false;
   private animTime: number = 0;
 
@@ -76,7 +68,9 @@ export class NewtonsBoxGame implements GameInstance {
     if (seed !== undefined) this.ctx.random.reset(seed);
     this.level = 1;
     this.score = 0;
-    this.particles = [];
+    this.isCampaignWon = false;
+    this.winTimer = 0;
+    this.ctx.particles.clear();
     this.loadLevel(this.level);
   }
 
@@ -84,6 +78,7 @@ export class NewtonsBoxGame implements GameInstance {
     const config = LEVEL_CONFIGS[(lvl - 1) % LEVEL_CONFIGS.length];
     this.moves = 0;
     this.isWon = false;
+    this.winTimer = 0;
     this.isPaused = false;
     this.goals = config.goals.map((g) => ({ ...g }));
     this.boxes = config.boxes.map((b) => ({ ...b }));
@@ -101,21 +96,6 @@ export class NewtonsBoxGame implements GameInstance {
     }
   }
 
-  private addParticles(x: number, y: number, color: string, count = 6): void {
-    for (let i = 0; i < count; i++) {
-      const ang = this.ctx.random.next() * Math.PI * 2;
-      const spd = 20 + this.ctx.random.next() * 70;
-      this.particles.push({
-        x,
-        y,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        life: 0.35,
-        color,
-      });
-    }
-  }
-
   private move(dc: number, dr: number): void {
     if (this.isWon || this.isPaused) return;
 
@@ -126,7 +106,6 @@ export class NewtonsBoxGame implements GameInstance {
 
     const boxIdx = this.boxes.findIndex((b) => b.col === nextC && b.row === nextR);
     if (boxIdx !== -1) {
-      // Push box with frictionless Newton sliding until it hits wall or other box
       let boxC = nextC;
       let boxR = nextR;
 
@@ -151,7 +130,7 @@ export class NewtonsBoxGame implements GameInstance {
 
       const ox = 44 + boxC * 64 + 32;
       const oy = 90 + boxR * 64 + 32;
-      this.addParticles(ox, oy, "#38BDF8", 8);
+      this.ctx.particles.emitBurst(ox, oy, 8, ["#38BDF8", "#FFFFFF"], 25, 90);
       this.ctx.audio.playRotate();
     }
 
@@ -172,46 +151,57 @@ export class NewtonsBoxGame implements GameInstance {
       this.isWon = true;
       this.score += Math.max(100, 1000 - this.moves * 25);
       this.ctx.audio.playVictory();
-      this.ctx.session.setStatus("ready");
+      this.ctx.particles.emitBurst(300, 350, 36, ["#22C55E", "#38BDF8", "#FBBF24"], 80, 240);
 
-      setTimeout(() => {
-        if (this.level < LEVEL_CONFIGS.length) {
-          this.level++;
-          this.loadLevel(this.level);
-        }
-      }, 1500);
+      if (this.level >= LEVEL_CONFIGS.length) {
+        this.isCampaignWon = true;
+        this.score += 2000;
+        this.ctx.session.endSession("won");
+      } else {
+        this.winTimer = 1.4;
+      }
     }
   }
 
   public update(dt: number): void {
+    this.ctx.particles.update(dt);
     if (this.isPaused) return;
     this.animTime += dt;
 
-    // Update Particles
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.life -= dt;
-      if (p.life <= 0) this.particles.splice(i, 1);
+    if (this.isWon && !this.isCampaignWon) {
+      this.winTimer -= dt;
+      if (this.winTimer <= 0) {
+        this.level++;
+        this.loadLevel(this.level);
+      }
     }
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
     if (!isPressed || this.isPaused) return;
+    if (action === "RESTART") {
+      if (this.isCampaignWon) this.reset();
+      else this.loadLevel(this.level);
+      return;
+    }
 
     if (action === "MOVE_LEFT") this.move(-1, 0);
     if (action === "MOVE_RIGHT") this.move(1, 0);
     if (action === "MOVE_UP") this.move(0, -1);
     if (action === "MOVE_DOWN") this.move(0, 1);
-    if (action === "RESTART") this.loadLevel(this.level);
   }
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "LEVEL", value: `${this.level}/${LEVEL_CONFIGS.length}`, accent: "cyan" },
+      { label: "MOVES", value: this.moves },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -274,9 +264,7 @@ export class NewtonsBoxGame implements GameInstance {
     }
 
     // 5. Particles
-    for (const p of this.particles) {
-      pr.drawCircle(p.x, p.y, 2, p.color, true);
-    }
+    this.ctx.particles.render(pr);
 
     // 6. Draw Player (Quantum Ice Robot)
     const px = offX + this.playerPos.col * cellSize;
@@ -299,8 +287,8 @@ export class NewtonsBoxGame implements GameInstance {
     if (this.isWon) {
       pr.drawRect(0, h / 2 - 45, w, 90, "rgba(8,14,28,0.95)", true);
       pr.drawRect(0, h / 2 - 45, w, 90, "#22c55e", false);
-      pr.drawText(`LEVEL ${this.level} SOLVED!`, w / 2, h / 2 - 10, { size: 20, color: "#22c55e", align: "center", font: "monospace" });
-      pr.drawText("SLIDING TO NEXT ICE SECTOR...", w / 2, h / 2 + 18, { size: 12, color: "#cbd5e1", align: "center", font: "monospace" });
+      pr.drawText(this.isCampaignWon ? "ALL ICE SECTORS SOLVED!" : `LEVEL ${this.level} SOLVED!`, w / 2, h / 2 - 10, { size: 20, color: "#22c55e", align: "center", font: "monospace" });
+      pr.drawText(this.isCampaignWon ? "PRESS [R] TO PLAY AGAIN" : "SLIDING TO NEXT ICE SECTOR...", w / 2, h / 2 + 18, { size: 12, color: "#cbd5e1", align: "center", font: "monospace" });
     }
   }
 }

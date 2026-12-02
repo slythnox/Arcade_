@@ -2,8 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { GameAction, HudMetric } from "../../core/types/game";
 
 interface Marble {
   color: string;
@@ -52,14 +51,13 @@ export class MarbleRushGame implements GameInstance {
   private currentColors: typeof this.marblePalette = [];
   private nextColorIdx = 0;
   private animTime = 0;
-  private boundPointerMove?: (e: MouseEvent | PointerEvent) => void;
-  private boundPointerDown?: (e: MouseEvent | PointerEvent) => void;
+  private pendingCascadeIdx: number | null = null;
+  private cascadeTimer = 0;
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
     this.initPath();
     this.reset();
-    this.attachMouseAim();
   }
 
   private initPath(): void {
@@ -88,37 +86,19 @@ export class MarbleRushGame implements GameInstance {
     }
   }
 
-  private attachMouseAim(): void {
-    const canvas = (this.ctx.renderer as PixelRenderer).getContext?.()?.canvas;
-    if (!canvas) return;
-
-    this.boundPointerMove = (e: MouseEvent | PointerEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      const scaleX = canvas.width / rect.width;
-      const scaleY = canvas.height / rect.height;
-      const mx = (e.clientX - rect.left) * scaleX;
-      const my = (e.clientY - rect.top) * scaleY;
-      this.aimAngle = Math.atan2(my - 350, mx - 300);
-    };
-
-    this.boundPointerDown = (e: MouseEvent | PointerEvent) => {
-      if (this.isPaused || this.gameOver || this.isWon) return;
-      this.shootMarble();
-    };
-
-    canvas.addEventListener("pointermove", this.boundPointerMove);
-    canvas.addEventListener("pointerdown", this.boundPointerDown);
-  }
-
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
     this.score = 0;
     this.level = 1;
     this.lives = 3;
     this.combo = 0;
+    this.aimDir = 0;
+    this.pendingCascadeIdx = null;
+    this.cascadeTimer = 0;
     this.gameOver = false;
     this.isWon = false;
     this.isPaused = false;
+    this.ctx.particles.clear();
     this.initLevel();
   }
 
@@ -154,9 +134,26 @@ export class MarbleRushGame implements GameInstance {
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
     if (this.gameOver || this.isWon || this.isPaused) return;
     this.animTime += dt;
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.isInside) {
+      this.aimAngle = Math.atan2(ptr.y - 350, ptr.x - 300);
+      if (ptr.justPressed) {
+        this.shootMarble();
+      }
+    }
+
+    if (this.pendingCascadeIdx !== null) {
+      this.cascadeTimer -= dt;
+      if (this.cascadeTimer <= 0) {
+        const idx = this.pendingCascadeIdx;
+        this.pendingCascadeIdx = null;
+        this.resolveChainMatches(idx);
+      }
+    }
 
     if (this.aimDir !== 0) {
       this.aimAngle += this.aimDir * 3.6 * dt;
@@ -180,11 +177,11 @@ export class MarbleRushGame implements GameInstance {
     if (this.marbles.length > 0 && this.marbles[0].dist >= this.totalPathLength) {
       this.lives--;
       this.ctx.audio?.playExplosion?.();
-      globalParticles.emitBurst(300, 350, 30, ["#EF4444", "#F59E0B", "#ffd84d"], 90, 300);
+      this.ctx.particles.emitBurst(300, 350, 30, ["#EF4444", "#F59E0B", "#ffd84d"], 90, 300);
 
       if (this.lives <= 0) {
         this.gameOver = true;
-        this.ctx.session.setStatus("game-over");
+        this.ctx.session.endSession("lost");
       } else {
         this.initLevel();
       }
@@ -192,7 +189,6 @@ export class MarbleRushGame implements GameInstance {
     }
 
     // Update projectiles & check collision with marbles
-    const spd = 650;
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.x += p.vx * dt;
@@ -202,7 +198,6 @@ export class MarbleRushGame implements GameInstance {
       for (let j = 0; j < this.marbles.length; j++) {
         const pt = this.getPointAtDist(this.marbles[j].dist);
         if (Math.hypot(p.x - pt.x, p.y - pt.y) < this.marbleDiameter) {
-          // Insert marble into chain cleanly
           const insertDist = this.marbles[j].dist;
           this.marbles.splice(j, 0, {
             color: p.color,
@@ -211,16 +206,14 @@ export class MarbleRushGame implements GameInstance {
             dist: insertDist,
           });
 
-          // Spread subsequent marbles back by 1 diameter
           for (let k = j + 1; k < this.marbles.length; k++) {
             this.marbles[k].dist -= this.marbleDiameter;
           }
 
           this.projectiles.splice(i, 1);
           this.ctx.audio?.playHit?.();
-          globalParticles.emitBurst(pt.x, pt.y, 8, [p.color, "#FFFFFF"], 40, 160);
+          this.ctx.particles.emitBurst(pt.x, pt.y, 8, [p.color, "#FFFFFF"], 40, 160);
 
-          // Check matches and cascading collapse
           this.resolveChainMatches(j);
           hit = true;
           break;
@@ -237,7 +230,7 @@ export class MarbleRushGame implements GameInstance {
       this.level++;
       this.score += 3000 * this.level;
       this.ctx.audio?.playVictory?.();
-      globalParticles.emitBurst(300, 350, 35, ["#ffd84d", "#00F0FF", "#10B981"], 90, 320);
+      this.ctx.particles.emitBurst(300, 350, 35, ["#ffd84d", "#00F0FF", "#10B981"], 90, 320);
       this.initLevel();
     }
   }
@@ -261,19 +254,17 @@ export class MarbleRushGame implements GameInstance {
 
       for (let i = s; i <= e; i++) {
         const pt = this.getPointAtDist(this.marbles[i].dist);
-        globalParticles.emitBurst(pt.x, pt.y, 14, [c, "#FFFFFF", "#ffd84d"], 60, 220);
-        globalParticles.emitText(`+${pts}`, pt.x, pt.y - 10, "#ffd84d", 14);
+        this.ctx.particles.emitBurst(pt.x, pt.y, 14, [c, "#FFFFFF", "#ffd84d"], 60, 220);
+        this.ctx.particles.emitText(`+${pts}`, pt.x, pt.y - 10, "#ffd84d", 14);
       }
 
-      // Remove matched group
       this.marbles.splice(s, count);
 
-      // Check cascade magnetic collapse on remaining gap
       if (s > 0 && s < this.marbles.length) {
         if (this.marbles[s - 1].color === this.marbles[s].color) {
-          // Cascade combo!
           this.ctx.audio?.playPowerUp?.();
-          setTimeout(() => this.resolveChainMatches(s), 180);
+          this.pendingCascadeIdx = s;
+          this.cascadeTimer = 0.18;
         }
       }
     } else {
@@ -298,6 +289,7 @@ export class MarbleRushGame implements GameInstance {
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
+    if (this.isPaused) return;
     if (action === "MOVE_LEFT") this.aimDir = isPressed ? -1 : 0;
     if (action === "MOVE_RIGHT") this.aimDir = isPressed ? 1 : 0;
     if (action === "ACTION_PRIMARY" && isPressed && !this.gameOver && !this.isWon) {
@@ -306,19 +298,23 @@ export class MarbleRushGame implements GameInstance {
     if (action === "RESTART" && isPressed) this.reset();
   }
 
-  public pause(): void { this.isPaused = true; }
-  public resume(): void { this.isPaused = false; }
-  public destroy(): void {
-    if (this.boundPointerMove && this.boundPointerDown) {
-      const canvas = (this.ctx.renderer as PixelRenderer).getContext?.()?.canvas;
-      canvas?.removeEventListener("pointermove", this.boundPointerMove);
-      canvas?.removeEventListener("pointerdown", this.boundPointerDown);
-    }
+  public pause(): void {
+    this.isPaused = true;
+    this.aimDir = 0;
   }
+  public resume(): void { this.isPaused = false; }
+  public destroy(): void { this.ctx.particles.clear(); }
 
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
   public getLives(): number { return this.lives; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "LEVEL", value: this.level, accent: "cyan" },
+      { label: "COMBO", value: `${this.combo}x`, accent: "yellow" },
+      { label: "CHAIN", value: this.marbles.length },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -378,7 +374,7 @@ export class MarbleRushGame implements GameInstance {
     pr.restore();
 
     // Render Particles & Score Popups
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // Top HUD
     pr.drawRect(12, 12, w - 24, 28, "rgba(8, 14, 28, 0.8)", true);

@@ -99,7 +99,7 @@ ARCADE_ strictly separates the browser application layer from the game simulatio
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-See the full [Architecture Guide](docs/architecture.md) for architectural boundaries and dependency rules.
+See the full [Architecture Guide](docs/ARCHITECTURE.md) for architectural boundaries and dependency rules.
 
 ---
 
@@ -140,7 +140,7 @@ private tick = (): void => {
 };
 ```
 
-Read the full [Engine Internals Document](docs/engine.md) for detailed analysis of `GameSession`, `InputManager`, and `PixelRenderer`.
+Read the [Architecture Guide](docs/ARCHITECTURE.md#2-core-engine-decisions-consolidated-adrs) for details on the runtime, input, audio, rendering, and deterministic math subsystems.
 
 ---
 
@@ -158,7 +158,7 @@ ARCADE_ includes zero-dependency mathematics modules in `core/math/`:
 | **ObjectPool** | `core/math/pool.ts` | Fixed-capacity reusable object pool eliminating garbage collection stutter in hot paths |
 | **Distance Metrics** | `core/math/distance.ts` | Manhattan ($L_1$), Euclidean ($L_2$), and Chebyshev ($L_\infty$) distance functions |
 
-Read the [Mathematics Reference](docs/mathematics.md) for full LaTeX formulas and derivations.
+Read the [Architecture Guide](docs/ARCHITECTURE.md#3-input-procedural-audio-search--storage) for mathematical formulas and derivations.
 
 ---
 
@@ -174,8 +174,6 @@ Core algorithms located in `core/algorithms/`:
 - **Cellular Automata (`cellularAutomata.ts`):** Conway B3/S23 Life rules, cave smoothing, and fire propagation.
 - **Space-Optimized Levenshtein (`levenshtein.ts`):** $O(\min(N, M))$ memory edit distance for fuzzy cartridge search.
 
-Read the [Algorithms Guide](docs/algorithms.md) for complexity analysis and implementation details.
-
 ---
 
 ## Audio Synthesis
@@ -187,8 +185,6 @@ ARCADE_ downloads zero audio files (MP3, WAV, OGG). The sound system (`engine/au
 - **Pitch Sweeps:** Frequency sliding (`exponentialRampToValueAtTime`) for laser blasts, jumping arcs, and falling drops.
 - **Autoplay Handling:** Lazy initialization on the first user interaction to comply with modern browser autoplay policies.
 
-Read the [Audio System Document](docs/audio.md) for synth presets and audio architecture.
-
 ---
 
 ## Input & Mobile Controls
@@ -197,8 +193,6 @@ The input system abstracts hardware events into standardized `GameAction` enums:
 - **Keyboard:** WASD + Arrow keys, Space/X (Primary Action), Shift/C (Secondary Action), P (Pause), R (Restart).
 - **Mobile Touch Controls:** Responsive virtual D-Pad and dual action buttons rendered directly inside `components/game/GameShell.tsx`.
 - **Gamepads:** Standard Gamepad API polling for directional and action buttons.
-
-Read the [Input & Controls Document](docs/input.md) for keymapping and touch HUD design.
 
 ---
 
@@ -210,7 +204,7 @@ $$\text{Score} = w_{\text{name}} S_{\text{name}} + w_{\text{platform}} S_{\text{
 
 Exact name matches receive a $+0.2$ priority bonus, and token queries are evaluated with fuzzy Levenshtein similarity.
 
-Read the [Search Engine Document](docs/search.md) for tokenization rules and scoring weights.
+Read the [Architecture Guide](docs/ARCHITECTURE.md) for subsystem design, tokenization weights, and storage rules.
 
 ---
 
@@ -226,8 +220,8 @@ ARCADE_ features **60 playable cartridges** across 8 genres:
 | `breakout` | Breakout | Arcade | Physics | Continuous vector reflection $\mathbf{R} = \mathbf{V} - 2(\mathbf{V}\cdot\mathbf{N})\mathbf{N}$, swept AABB collision |
 | `pong` | Pong | Arcade | Arcade | Linear paddle deflection mapping, kinematic acceleration curves |
 | `minesweeper` | Minesweeper | Handheld | Strategy | Moore neighborhood adjacency, iterative queue flood fill |
-| `space-defender` | Space Defender | Arcade | Shooter | Wave step-down kinematics, AABB projectile interception |
-| `asteroid-field` | Asteroid Field | Arcade | Physics | Angular inertia, toroidal wrap-around topology, momentum conservation |
+| `space-defender` | Harmonic Lock | Arcade | Puzzle | Fourier harmonic superposition, RMS waveform locking & phase interference |
+| `asteroid-field` | Tidal Shear | Arcade | Physics | Binary-star inverse-square gravity & differential Roche-limit shredding |
 | `alien-swarm` | Alien Swarm | Arcade | Shooter | Trigonometric sine-wave dive paths, particle projectile pooling |
 | `laser-grid` | Laser Grid | Arcade | Puzzle | Discrete raycasting, orthogonal beam deflection |
 | `maze-chaser` | Maze Chaser | Arcade | Action | Grid intersection decision trees, Manhattan pursuit AI |
@@ -238,7 +232,7 @@ ARCADE_ features **60 playable cartridges** across 8 genres:
 | `cave-hunter` | Cave Hunter | Arcade | Action | Subterranean gravity kinematics, rope swinging pendulum physics |
 | `donkey-climb` | Donkey Climb | Arcade | Platformer | Inclined ramp kinematics, rolling barrel projectile gravity |
 | `marble-rush` | Marble Rush | Arcade | Puzzle | Tangent rail physics, match-3 topological grouping |
-| `velocity-rush` | Velocity Rush | NES | Platformer | Variable jump height via release-clamped velocity, momentum dampening |
+| `velocity-rush` | Chromatic Shift | NES | Platformer | Bitwise RGB light masking & figure-ground collision phasing |
 | `pixel-quest` | Pixel Quest | NES | Platformer | Tilemap collision resolution, enemy patrol state machines |
 | `ray-sector` | Ray Sector | Arcade | Shooter | 2.5D DDA raycasting, endless concentric corridor loops, line-of-sight opponent AI |
 | `pixel-brawl` | Pixel Brawl | Arcade | Fighting | Hitbox vs Hurtbox frame windows, state-machine combat |
@@ -251,19 +245,19 @@ ARCADE_ features **60 playable cartridges** across 8 genres:
 | `pipe-connect` | Pipe Connect | Arcade | Puzzle | Graph connectivity validation, BFS fluid propagation |
 | `sudoku` | Sudoku | Handheld | Puzzle | Constraint satisfaction backtracking solver, 9x9 box partitioning |
 | `gravity-flip` | Gravity Flip | Arcade | Action | Instantaneous gravity sign inversion $\mathbf{g}' = -\mathbf{g}$ |
-| `ball-drop` | Ball Drop | Arcade | Physics | Galton board normal distribution approximation |
+| `ball-drop` | Gearwright | Arcade | Puzzle | Spur-gear torque ratios ($\omega_2 = -\omega_1 T_1/T_2$) & bipartite spin parity |
 | `rope-swing` | Rope Swing | Arcade | Physics | Verlet integration, distance constraint resolution |
 | `magnet-run` | Magnet Run | Arcade | Physics | Inverse-square magnetic force calculation $F \propto 1/r^2$ |
 | `newtons-box` | Newton's Box | Arcade | Physics | Conservation of linear momentum, elastic impulse collision |
 | `ricochet` | Ricochet | Arcade | Physics | Multi-surface specular reflection ray tracing |
-| `twin-stick-arena` | Twin Stick Arena | Arcade | Shooter | Dual polar coordinate targeting, spatial hash broadphase |
+| `twin-stick-arena` | Symbiosis | Arcade | Simulation | Lotka-Volterra trophic population dynamics & neural host hijacking |
 | `bullet-garden` | Bullet Garden | Arcade | Shooter | Parametric bullet curtains, polar pattern generation |
-| `boss-reactor` | Void Vanguard | Arcade | Shooter | Multi-phase boss finite state machine (FSM), radial lasers |
+| `boss-reactor` | Eigenvalue Mirror | Arcade | Puzzle | $2\times 2$ linear-algebra basis reflections & orthogonal matrix composition |
 | `drone-swarm` | Drone Swarm | Arcade | Shooter | Craig Reynolds boid steering (Separation, Alignment, Cohesion) |
 | `missile-command` | Missile Command | Arcade | Shooter | Vector intercept trajectories, expanding explosive shockwaves |
-| `pixel-jumper` | Pixel Jumper | Arcade | Platformer | Parabolic jump curves, procedural vertical platform generation |
+| `pixel-jumper` | Shadow Puppeteer | Arcade | Platformer | 2D raycast shadow projection & dynamic walkable shadow polygons |
 | `wall-runner` | Wall Runner | Arcade | Platformer | Wall-slide friction damping, wall-jump directional impulses |
-| `cave-escape` | Cave Escape | Arcade | Platformer | Procedural terrain scrolling, upward thrust kinematics |
+| `cave-escape` | Sonar Echo | Arcade | Action | Radial acoustic attenuation, stealth echolocation & decoy luring |
 | `shadow-runner` | Shadow Runner | Arcade | Action | Dynamic 2D shadow ray projection and visibility polygons |
 | `connect-four` | Connect Four | Arcade | Strategy | Minimax tree search, diagonal bitmask line evaluation |
 | `tic-tac-toe-plus` | Tic-Tac-Toe+ | Arcade | Strategy | Complete game-tree traversal, optimal minimax AI |
@@ -308,20 +302,11 @@ c:\1337\arcade_\
 │   ├── types/                  # TypeScript interfaces for games & math
 │   └── utils/                  # String helpers, math clamps, formatters
 ├── data/                       # Static definitions (FAQ, categories)
-├── docs/                       # Comprehensive technical documentation
-│   ├── adr/                    # Architecture Decision Records (ADRs)
-│   ├── architecture.md         # System architecture & boundary guide
-│   ├── engine.md               # Custom engine runtime internals
-│   ├── mathematics.md          # Mathematical formulas & derivations
-│   ├── algorithms.md           # Algorithm complexity & design
-│   ├── rendering.md            # Canvas 2D pixel pipeline
-│   ├── input.md                # Input normalization & mobile controls
-│   ├── audio.md                # Web Audio synthesis architecture
-│   ├── adding-games.md         # Tutorial for creating new cartridges
-│   ├── testing.md              # Vitest test suite documentation
-│   ├── performance.md          # Optimization & memory management
-│   ├── limitations.md          # Project boundaries & constraints
-│   └── ...                     # Additional deep-dive docs
+├── docs/                       # Consolidated architecture, dev & release docs
+│   ├── ARCHITECTURE.md         # System layers, engine runtime, math & ADRs
+│   ├── GAME_DEVELOPMENT.md     # Cartridge contract, registration & testing
+│   ├── RELEASE.md              # Configuration, build, deployment & constraints
+│   └── FINAL_RELEASE_REPORT.md # ARCADE_ 2.0 final engineering & release report
 ├── engine/                     # Framework-agnostic 2D engine runtime
 │   ├── audio/                  # AudioManager (Web Audio synth)
 │   ├── debug/                  # Performance profiler
@@ -338,8 +323,7 @@ c:\1337\arcade_\
 │   ├── registry.ts             # Authoritative single-source-of-truth registry
 │   └── types.ts                # GameInstance and GameDefinition interfaces
 ├── lib/                        # Services and utilities
-│   ├── analytics/              # Telemetry event dispatcher
-│   ├── featured/               # Deterministic Weekly/Daily game pickers
+│   ├── analytics/              # Client-side event dispatcher
 │   ├── search/                 # Multi-attribute fuzzy search ranker
 │   ├── seo/                    # Metadata & JSON-LD schema generators
 │   └── storage/                # Versioned localStorage abstraction
@@ -390,23 +374,29 @@ Follow the 5-step process to add a new game cartridge:
 4. **Write a Smoke Test:** Add a test case in `tests/smoke/allGames.smoke.test.ts` to ensure clean lifecycle initialization.
 5. **Verify:** Run `npm run typecheck` and `npm test`.
 
-See the complete, copy-pasteable guide in [Adding a Game Tutorial](docs/adding-games.md).
+See the complete guide in [Game Development Guide](docs/GAME_DEVELOPMENT.md).
 
 ---
 
 ## Testing & Quality Assurance
 
-ARCADE_ maintains an automated test suite powered by [Vitest](https://vitest.dev/):
+ARCADE_ maintains an automated test suite powered by [Vitest](https://vitest.dev/) and Playwright:
 
 ```bash
-# Run all unit, game logic, and smoke tests
+# Run all unit, game logic, smoke & integration tests
 npm test
 
 # Run TypeScript compiler check (strict mode)
 npm run typecheck
 
+# Run ESLint check
+npm run lint
+
 # Run production build validation
 npm run build
+
+# Run end-to-end browser verification
+npm run e2e
 ```
 
 The test suite covers:
@@ -415,39 +405,18 @@ The test suite covers:
 - **Vector & Geometric Tests:** Projections, reflections, AABB containment, circle intersection normal resolution.
 - **Mathematical & Algorithmic Tests:** A\*, BFS, FloodFill, Levenshtein distance, Matrix rotations, and PRNG distributions.
 
-Read the [Testing Documentation](docs/testing.md) for testing patterns and mock context helpers.
+Read the [Game Development Guide](docs/GAME_DEVELOPMENT.md#3-testing--quality-assurance) for testing patterns and mock context helpers.
 
 ---
 
 ## Documentation Index
 
-Explore the complete technical documentation suite in the [`docs/`](docs/) directory:
+Explore the authoritative project documentation in [`docs/`](docs/):
 
-- 🏛️ **[System Architecture](docs/architecture.md):** Application boundaries, data flow, and dependency direction.
-- ⚙️ **[Engine Internals](docs/engine.md):** Fixed timestep accumulator, GameSession state, and CanvasRenderer.
-- 📐 **[Mathematical Reference](docs/mathematics.md):** Formal formulas for kinematics, reflections, PRNG, and matrices.
-- 🧠 **[Algorithmic Systems](docs/algorithms.md):** A\*, BFS, Minimax, Spatial Hashing, and Cellular Automata.
-- 🎨 **[Rendering Pipeline](docs/rendering.md):** Pixel quantization grid, CRT effects, and canvas optimization.
-- 🎮 **[Input Architecture](docs/input.md):** Key mappings, action normalization, and mobile touch D-Pad.
-- 🔊 **[Audio Synthesis](docs/audio.md):** Web Audio API oscillators, ADSR envelopes, and chip presets.
-- 📦 **[Game Loading & Splitting](docs/game-loading.md):** Next.js dynamic imports, bundle size, and chunk isolation.
-- ⚡ **[Performance Engineering](docs/performance.md):** Zero-allocation loops, object pooling, and profiler tools.
-- 🎲 **[Determinism & PRNG](docs/determinism.md):** Mulberry32 implementation, seed hashing, and replay systems.
-- 🌲 **[Procedural Generation](docs/procedural-generation.md):** ValueNoise terrain, cave generation, and particle systems.
-- 🔍 **[Search Engine](docs/search.md):** Multi-attribute weighted ranking and Levenshtein similarity.
-- 💾 **[Local Storage & State](docs/storage.md):** Versioned local storage, high scores, and settings.
-- 🌐 **[SEO & Metadata](docs/seo.md):** Dynamic OpenGraph generation and JSON-LD structured data.
-- ♿ **[Accessibility](docs/accessibility.md):** Keyboard navigation, contrast ratios, and canvas limitations.
-- 🧪 **[Testing Strategy](docs/testing.md):** Unit testing, mock contexts, and smoke test suites.
-- 📁 **[Project Structure](docs/project-structure.md):** Comprehensive file and directory breakdown.
-- 🛠️ **[Configuration Reference](docs/configuration.md):** TSConfig, Next.js, and Vitest configuration.
-- 🚀 **[Deployment Guide](docs/deployment.md):** Production builds, static optimization, and Vercel hosting.
-- ➕ **[Adding a Game](docs/adding-games.md):** Complete tutorial for writing and registering new cartridges.
-- 🔬 **[Adding a Lab](docs/adding-labs.md):** Guide for mathematical simulations and experiments.
-- ⚠️ **[Known Limitations](docs/limitations.md):** Honest architectural constraints and trade-offs.
-- 🖼️ **[Asset Guidelines](docs/assets.md):** Pixel art standards, thumbnails, and rasterization rules.
-- 🎨 **[Design System](docs/design-system.md):** Retro color palettes, CRT effects, and typography.
-- 📜 **[Architecture Decision Records (ADRs)](docs/adr/):** Historical design choices (ADR-001 through ADR-005).
+- **[System Architecture](docs/ARCHITECTURE.md):** Application boundaries, fixed-timestep engine internals, math/algorithms, input/audio, determinism, and ADRs.
+- **[Game Development & Testing](docs/GAME_DEVELOPMENT.md):** Cartridge contract, registration workflow, assets, and Vitest test suites.
+- **[Configuration & Release Guide](docs/RELEASE.md):** Tooling config, production build/SSG, hosting, and known technical constraints.
+- **[Final Release Report](docs/FINAL_RELEASE_REPORT.md):** Repository overview, replacement catalogue summary, and final verification results.
 
 ---
 

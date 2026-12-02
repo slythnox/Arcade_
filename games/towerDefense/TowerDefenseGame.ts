@@ -2,7 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import { Vector2 } from "../../core/math/vector";
 import type { GridCoord } from "../../core/types/geometry";
 
@@ -36,15 +36,6 @@ interface Projectile {
   type: TowerType;
 }
 
-interface Particle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  life: number;
-  color: string;
-}
-
 export class TowerDefenseGame implements GameInstance {
   private ctx!: GameContext;
   private readonly cols: number = 8;
@@ -54,7 +45,6 @@ export class TowerDefenseGame implements GameInstance {
   private towers: Tower[] = [];
   private creeps: Creep[] = [];
   private projectiles: Projectile[] = [];
-  private particles: Particle[] = [];
   private waypoints: Vector2[] = [];
   private gold: number = 300;
   private lives: number = 10;
@@ -78,7 +68,6 @@ export class TowerDefenseGame implements GameInstance {
     this.towers = [];
     this.creeps = [];
     this.projectiles = [];
-    this.particles = [];
     this.gold = 300;
     this.lives = 10;
     this.wave = 1;
@@ -87,9 +76,8 @@ export class TowerDefenseGame implements GameInstance {
     this.score = 0;
     this.gameOver = false;
     this.isPaused = false;
+    this.ctx.particles.clear();
 
-    // Define snake waypoint path across 8x8 grid (cellSize = 64)
-    // Grid origin: offX = 44, offY = 80
     const ox = 44 + 32;
     const oy = 80 + 32;
     const cs = 64;
@@ -107,18 +95,7 @@ export class TowerDefenseGame implements GameInstance {
   }
 
   private addParticles(x: number, y: number, color: string, count = 6): void {
-    for (let i = 0; i < count; i++) {
-      const ang = this.ctx.random.next() * Math.PI * 2;
-      const spd = 30 + this.ctx.random.next() * 90;
-      this.particles.push({
-        x,
-        y,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        life: 0.4,
-        color,
-      });
-    }
+    this.ctx.particles.emitBurst(x, y, count, [color, "#FFFFFF"], 30, 120);
   }
 
   private isPathCell(col: number, row: number): boolean {
@@ -168,8 +145,23 @@ export class TowerDefenseGame implements GameInstance {
   }
 
   public update(dt: number): void {
+    this.ctx.particles.update(dt);
     if (this.gameOver || this.isPaused) return;
     this.animTime += dt;
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed) {
+      const col = Math.floor((ptr.x - 44) / 64);
+      const row = Math.floor((ptr.y - 80) / 64);
+      if (col >= 0 && col < this.cols && row >= 0 && row < this.rows) {
+        this.cursor = { col, row };
+        if (ptr.button === 2) {
+          this.cycleTowerType();
+        } else {
+          this.buildTower();
+        }
+      }
+    }
 
     // Spawn Creeps
     if (this.creepsRemainingInWave > 0) {
@@ -284,7 +276,7 @@ export class TowerDefenseGame implements GameInstance {
         this.ctx.audio.playExplosion();
         if (this.lives <= 0) {
           this.gameOver = true;
-          this.ctx.session.setStatus("game-over");
+          this.ctx.session.endSession("lost");
         }
         continue;
       }
@@ -301,15 +293,6 @@ export class TowerDefenseGame implements GameInstance {
       }
     }
 
-    // Update Particles
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const pt = this.particles[i];
-      pt.x += pt.vx * dt;
-      pt.y += pt.vy * dt;
-      pt.life -= dt;
-      if (pt.life <= 0) this.particles.splice(i, 1);
-    }
-
     // Wave Advancement
     if (this.creepsRemainingInWave === 0 && this.creeps.length === 0) {
       this.wave++;
@@ -319,8 +302,20 @@ export class TowerDefenseGame implements GameInstance {
     }
   }
 
+  private cycleTowerType(): void {
+    if (this.selectedTowerType === "gatling") this.selectedTowerType = "cannon";
+    else if (this.selectedTowerType === "cannon") this.selectedTowerType = "tesla";
+    else this.selectedTowerType = "gatling";
+    this.ctx.audio.playRotate();
+  }
+
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (!isPressed) return;
+    if (!isPressed || this.isPaused) return;
+    if (action === "RESTART") {
+      this.reset();
+      return;
+    }
+    if (this.gameOver) return;
 
     switch (action) {
       case "MOVE_UP":
@@ -344,24 +339,24 @@ export class TowerDefenseGame implements GameInstance {
         break;
       case "ACTION_SECONDARY":
       case "ROTATE":
-        // Cycle tower selection
-        if (this.selectedTowerType === "gatling") this.selectedTowerType = "cannon";
-        else if (this.selectedTowerType === "cannon") this.selectedTowerType = "tesla";
-        else this.selectedTowerType = "gatling";
-        this.ctx.audio.playRotate();
-        break;
-      case "RESTART":
-        this.reset();
+        this.cycleTowerType();
         break;
     }
   }
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.wave; }
   public getLives(): number { return this.lives; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "WAVE", value: this.wave, accent: "cyan" },
+      { label: "GOLD", value: `$${this.gold}`, accent: "yellow" },
+      { label: "TURRET", value: this.selectedTowerType.toUpperCase() },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -455,9 +450,7 @@ export class TowerDefenseGame implements GameInstance {
     }
 
     // 7. Particles
-    for (const pt of this.particles) {
-      pr.drawCircle(pt.x, pt.y, 2, pt.color, true);
-    }
+    this.ctx.particles.render(pr);
 
     // 8. Top HUD
     pr.drawRect(0, 0, w, 52, "#080e1c", true);

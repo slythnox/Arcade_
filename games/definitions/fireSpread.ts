@@ -16,6 +16,8 @@ export const fireSpreadDefinition: GameDefinition = {
   players: "single",
   category: "arcade",
   subcategory: "shooter",
+  controlScheme: "direct-pointer",
+  supportsDailySeed: true,
   estimatedPlayTime: "5-15 min",
   thumbnail: { src: "/games/fireSpread/thumb.png", alt: "Inferno Strike" },
   controls: {

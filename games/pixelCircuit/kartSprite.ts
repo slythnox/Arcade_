@@ -129,9 +129,10 @@ export function drawRearViewKart(
   pr.drawRect(14, 14 + bounce, 6, 8, "#E2E8F0", true);
   pr.drawRect(15, 18 + bounce, 4, 4, "#0F172A", true);
 
-  // Exhaust Sputter Flames when accelerating/boosting
-  if (isBoosting || Math.random() < 0.25) {
-    const flameH = isBoosting ? 14 + Math.random() * 8 : 6 + Math.random() * 4;
+  // Exhaust Sputter Flames when accelerating/boosting (deterministic phase)
+  const flamePulse = 0.5 + 0.5 * Math.sin(animTime * 42);
+  if (isBoosting || flamePulse > 0.72) {
+    const flameH = isBoosting ? 14 + flamePulse * 8 : 6 + flamePulse * 4;
     pr.drawCircle(-17, 22 + bounce + flameH / 2, flameH / 3, isBoosting ? "#00F0FF" : "#F97316", true);
     pr.drawCircle(-17, 20 + bounce, 2, "#FFFFFF", true);
     pr.drawCircle(17, 22 + bounce + flameH / 2, flameH / 3, isBoosting ? "#00F0FF" : "#F97316", true);
@@ -173,17 +174,19 @@ export function drawRearViewKart(
   pr.drawRect(-14 + headX, -33 + bounce, 28, 5, palette.capDark, true);
   pr.drawRect(-12 + headX, -34 + bounce, 24, 4, palette.cap, true);
 
-  // 5. Drift Sparks on Rear Tires
+  // 5. Drift Sparks on Rear Tires (deterministic orbital shimmer)
   if (isDrifting && driftTier > 0) {
     const sparkCol = driftTier === 1 ? "#00F0FF" : driftTier === 2 ? "#F97316" : "#C084FC";
     for (let i = 0; i < 3; i++) {
-      const sx1 = -38 + (Math.random() - 0.5) * 12;
-      const sy1 = 12 + Math.random() * 8;
-      pr.drawCircle(sx1, sy1, 2 + Math.random() * 3, sparkCol, true);
+      const phase = animTime * 30 + i * 2.1;
+      const sx1 = -38 + Math.sin(phase) * 6;
+      const sy1 = 12 + (0.5 + 0.5 * Math.cos(phase * 1.3)) * 8;
+      const rad = 2 + (0.5 + 0.5 * Math.sin(phase * 1.7)) * 3;
+      pr.drawCircle(sx1, sy1, rad, sparkCol, true);
 
-      const sx2 = 38 + (Math.random() - 0.5) * 12;
-      const sy2 = 12 + Math.random() * 8;
-      pr.drawCircle(sx2, sy2, 2 + Math.random() * 3, sparkCol, true);
+      const sx2 = 38 + Math.cos(phase) * 6;
+      const sy2 = 12 + (0.5 + 0.5 * Math.sin(phase * 1.5)) * 8;
+      pr.drawCircle(sx2, sy2, rad, sparkCol, true);
     }
   }
 

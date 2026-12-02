@@ -2,8 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { GameAction, HudMetric } from "../../core/types/game";
 
 interface Barrel {
   x: number;
@@ -43,6 +42,8 @@ export class DonkeyClimbGame implements GameInstance {
   private isPaused: boolean = false;
   private gameOver: boolean = false;
   private isWon: boolean = false;
+  private isCampaignWon: boolean = false;
+  private winTimer: number = 0;
   private score: number = 0;
   private level: number = 1;
   private maxLevels: number = 4;
@@ -89,9 +90,16 @@ export class DonkeyClimbGame implements GameInstance {
     this.isPaused = false;
     this.gameOver = false;
     this.isWon = false;
+    this.isCampaignWon = false;
+    this.winTimer = 0;
+    this.moveLeft = false;
+    this.moveRight = false;
+    this.moveUp = false;
+    this.moveDown = false;
     this.score = 0;
     this.level = 1;
     this.lives = 3;
+    this.ctx.particles.clear();
     this.setupLevel(this.level);
   }
 
@@ -161,8 +169,19 @@ export class DonkeyClimbGame implements GameInstance {
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
-    if (this.isPaused || this.gameOver || this.isWon) return;
+    this.ctx.particles.update(dt);
+    if (this.isPaused || this.gameOver) return;
+
+    if (this.isWon) {
+      if (!this.isCampaignWon) {
+        this.winTimer -= dt;
+        if (this.winTimer <= 0) {
+          this.level++;
+          this.setupLevel(this.level);
+        }
+      }
+      return;
+    }
 
     this.animTime += dt;
     this.kongChestBeat += dt * 6;
@@ -249,8 +268,8 @@ export class DonkeyClimbGame implements GameInstance {
           r.active = false;
           this.score += 500;
           this.ctx.audio?.playCoin?.();
-          globalParticles.emitBurst(r.x, this.floorY[r.floor], 14, ["#FDE047", "#FFFFFF", "#F59E0B"], 50, 180);
-          globalParticles.emitText("+500 RIVET REMOVED!", r.x, this.floorY[r.floor] - 20, "#FDE047", 12);
+          this.ctx.particles.emitBurst(r.x, this.floorY[r.floor], 14, ["#FDE047", "#FFFFFF", "#F59E0B"], 50, 180);
+          this.ctx.particles.emitText("+500 RIVET REMOVED!", r.x, this.floorY[r.floor] - 20, "#FDE047", 12);
 
           // If all rivets pulled, defeat Donkey Kong!
           if (this.rivets.every((rv) => !rv.active)) {
@@ -265,7 +284,7 @@ export class DonkeyClimbGame implements GameInstance {
     const spawnRate = Math.max(1.6, 3.4 - this.level * 0.4);
     if (this.barrelSpawnTimer > spawnRate) {
       this.barrelSpawnTimer = 0;
-      const isBlue = this.level >= 2 && Math.random() < 0.35;
+      const isBlue = this.level >= 2 && this.ctx.random.next() < 0.35;
       this.barrels.push({
         x: this.stageLeft + 80,
         y: this.floorY[4],
@@ -276,7 +295,7 @@ export class DonkeyClimbGame implements GameInstance {
         isBlue,
       });
       this.ctx.audio?.playDrop?.();
-      globalParticles.emitBurst(this.stageLeft + 80, this.floorY[4] - 10, 8, ["#B45309", "#D97706"], 30, 100);
+      this.ctx.particles.emitBurst(this.stageLeft + 80, this.floorY[4] - 10, 8, ["#B45309", "#D97706"], 30, 100);
     }
 
     // Update Barrels Rolling Down Zig-Zag Girders
@@ -330,11 +349,11 @@ export class DonkeyClimbGame implements GameInstance {
   private handlePlayerHit(): void {
     this.lives--;
     this.ctx.audio?.playExplosion?.();
-    globalParticles.emitBurst(this.playerX, this.playerY - 14, 24, ["#DC2626", "#2563EB", "#FFFFFF"], 80, 260);
+    this.ctx.particles.emitBurst(this.playerX, this.playerY - 14, 24, ["#DC2626", "#2563EB", "#FFFFFF"], 80, 260);
 
     if (this.lives <= 0) {
       this.gameOver = true;
-      this.ctx.session.setStatus("game-over");
+      this.ctx.session.endSession("lost");
     } else {
       this.playerX = this.stageLeft + 40;
       this.playerFloor = 0;
@@ -349,17 +368,15 @@ export class DonkeyClimbGame implements GameInstance {
     this.isWon = true;
     this.score += 3000 * this.level;
     this.ctx.audio?.playVictory?.();
-    globalParticles.emitBurst(this.stageLeft + 420, this.floorY[4] - 30, 40, ["#F472B6", "#FFD84D", "#FFFFFF"], 100, 320);
+    this.ctx.particles.emitBurst(this.stageLeft + 420, this.floorY[4] - 30, 40, ["#F472B6", "#FFD84D", "#FFFFFF"], 100, 320);
 
-    setTimeout(() => {
-      if (this.level < this.maxLevels) {
-        this.level++;
-        this.setupLevel(this.level);
-      } else {
-        this.level = 1;
-        this.setupLevel(1);
-      }
-    }, 2400);
+    if (this.level >= this.maxLevels) {
+      this.isCampaignWon = true;
+      this.score += 5000;
+      this.ctx.session.endSession("won");
+    } else {
+      this.winTimer = 2.0;
+    }
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
@@ -397,19 +414,31 @@ export class DonkeyClimbGame implements GameInstance {
         this.isJumping = true;
         this.playerVY = -460;
         this.ctx.audio?.playJump?.();
-        globalParticles.emitBurst(this.playerX, this.playerY, 6, ["#DC2626", "#FFFFFF"], 30, 100);
+        this.ctx.particles.emitBurst(this.playerX, this.playerY, 6, ["#DC2626", "#FFFFFF"], 30, 100);
       }
     }
 
     if (action === "RESTART" && isPressed) this.reset();
   }
 
-  public pause(): void { this.isPaused = true; }
+  public pause(): void {
+    this.isPaused = true;
+    this.moveLeft = false;
+    this.moveRight = false;
+    this.moveUp = false;
+    this.moveDown = false;
+  }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
   public getLives(): number { return this.lives; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "LEVEL", value: `${this.level}/${this.maxLevels}`, accent: "cyan" },
+      { label: "LIVES", value: this.lives },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -574,8 +603,8 @@ export class DonkeyClimbGame implements GameInstance {
       pr.drawRect(eyeX - 3, py - 22 + walkBob, 6, 3, "#451A03", true); // Mustache
     }
 
-    // Render Global Particles & Floating Text
-    globalParticles.render(pr);
+    // Render Particles & Floating Text
+    this.ctx.particles.render(pr);
 
     // 10. Top HUD
     pr.drawRect(0, 0, w, 44, "#080e1c", true);
@@ -593,8 +622,8 @@ export class DonkeyClimbGame implements GameInstance {
     } else if (this.isWon) {
       pr.drawRect(0, h / 2 - 40, w, 80, "rgba(8,14,28,0.95)", true);
       pr.drawRect(0, h / 2 - 40, w, 80, "#22c55e", false);
-      pr.drawText("STAGE CLEAR!", w / 2, h / 2 - 6, { size: 24, color: "#22c55e", align: "center", font: "monospace" });
-      pr.drawText(`RESCUING DAMSEL — ADVANCING TO LEVEL ${this.level}`, w / 2, h / 2 + 20, { size: 12, color: "#cbd5e1", align: "center", font: "monospace" });
+      pr.drawText(this.isCampaignWon ? "PRINCESS RESCUED — VICTORY!" : "STAGE CLEAR!", w / 2, h / 2 - 6, { size: 22, color: "#22c55e", align: "center", font: "monospace" });
+      pr.drawText(this.isCampaignWon ? "PRESS [R] TO PLAY AGAIN" : `ADVANCING TO LEVEL ${this.level + 1}`, w / 2, h / 2 + 20, { size: 12, color: "#cbd5e1", align: "center", font: "monospace" });
     }
   }
 }

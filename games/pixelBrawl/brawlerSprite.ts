@@ -133,7 +133,7 @@ function drawBrawlerHead(
   headX: number,
   headY: number,
   palette: BrawlerPalette,
-  turnAngle: number = 0
+  _turnAngle: number = 0
 ): void {
   // 1. Spiky Voluminous Hair Back & Top
   pr.drawRect(headX - 14, headY - 26, 26, 16, palette.hairMain, true);

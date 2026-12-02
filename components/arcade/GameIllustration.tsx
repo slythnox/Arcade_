@@ -310,21 +310,32 @@ export const GameIllustration: React.FC<GameIllustrationProps> = ({ game, size =
       case "spaceDefender":
         return (
           <>
-            <polygon points="15,4 7,24 23,24" fill="#4de8e8" />
-            <polygon points="15,8 10,22 20,22" fill="#131a2c" />
-            <rect x="14" y="10" width="2" height="6" fill="#ffd84d" />
-            <rect x="8" y="2" width="2" height="6" fill="#ff5c8a" />
-            <rect x="20" y="2" width="2" height="6" fill="#ff5c8a" />
+            {/* Harmonic Lock — Fourier Oscilloscope & Encrypted Vault */}
+            <rect x="3" y="4" width="24" height="18" fill="#09111f" stroke="#4de8e8" strokeWidth="1.2" rx="2" />
+            <line x1="5" y1="13" x2="25" y2="13" stroke="#1e293b" strokeWidth="1" />
+            <path d="M 5,13 Q 9,6 13,13 T 21,13 T 25,13" fill="none" stroke="#4de8e8" strokeWidth="1.8" />
+            <path d="M 5,13 Q 7,19 10,13 T 16,13 T 22,13" fill="none" stroke="#ff5c8a" strokeWidth="1.2" />
+            {/* Lock Indicator & Harmonic Sliders */}
+            <rect x="12" y="23" width="6" height="4" fill="#ffd84d" rx="0.5" />
+            <path d="M 13.5,23 V 21.5 A 1.5,1.5 0 0,1 16.5,21.5 V 23" fill="none" stroke="#ffd84d" strokeWidth="1.2" />
+            <circle cx="8" cy="25" r="1.4" fill="#4de8e8" />
+            <circle cx="22" cy="25" r="1.4" fill="#ff5c8a" />
           </>
         );
       case "asteroid-field":
       case "asteroidField":
         return (
           <>
-            <polygon points="8,4 16,2 24,8 26,18 18,24 8,20 4,12" fill="#ffd84d" />
-            <rect x="10" y="8" width="4" height="4" fill="#ff9f43" />
-            <rect x="16" y="14" width="4" height="4" fill="#ff9f43" />
-            <polygon points="22,22 26,28 20,27" fill="#ff5c8a" />
+            {/* Tidal Shear — Binary Star Roche Limit & Fracturing Asteroid */}
+            <circle cx="15" cy="15" r="11" fill="none" stroke="#4de8e8" strokeWidth="1" strokeDasharray="2,2" />
+            <circle cx="12" cy="15" r="3.5" fill="#ffd84d" />
+            <circle cx="18" cy="14" r="2.2" fill="#ff9f43" />
+            {/* Fracturing Asteroid Shards Inside Roche Ring */}
+            <polygon points="5,8 10,6 9,11" fill="#a879ff" />
+            <polygon points="21,6 26,9 23,12" fill="#ffd84d" />
+            <polygon points="19,20 25,19 24,24" fill="#ff5c8a" />
+            {/* Unarmed Thruster Probe */}
+            <polygon points="7,24 11,21 10,26" fill="#4de8e8" />
           </>
         );
       case "alien-swarm":
@@ -568,24 +579,22 @@ export const GameIllustration: React.FC<GameIllustrationProps> = ({ game, size =
       case "ballDrop":
         return (
           <>
-            {/* Galton Board Funnel & Peg Lattice */}
-            <polygon points="11,2 19,2 17,6 13,6" fill="#334155" />
-            <circle cx="15" cy="9" r="1.2" fill="#38bdf8" />
-            <circle cx="11" cy="13" r="1.2" fill="#38bdf8" />
-            <circle cx="19" cy="13" r="1.2" fill="#38bdf8" />
-            <circle cx="8" cy="17" r="1.2" fill="#38bdf8" />
-            <circle cx="15" cy="17" r="1.2" fill="#38bdf8" />
-            <circle cx="22" cy="17" r="1.2" fill="#38bdf8" />
-            {/* Cascading Bouncing Balls */}
-            <circle cx="13" cy="11" r="2" fill="#ffd84d" />
-            <circle cx="17.5" cy="15" r="2" fill="#ef4444" />
-            {/* Normal Distribution Bottom Bins */}
-            <line x1="3" y1="28" x2="27" y2="28" stroke="#64748b" strokeWidth="1.5" />
-            <line x1="9" y1="28" x2="9" y2="22" stroke="#64748b" strokeWidth="1" />
-            <line x1="15" y1="28" x2="15" y2="20" stroke="#64748b" strokeWidth="1" />
-            <line x1="21" y1="28" x2="21" y2="22" stroke="#64748b" strokeWidth="1" />
-            <rect x="11" y="24" width="3" height="4" fill="#ffd84d" />
-            <rect x="16" y="22" width="3" height="6" fill="#ef4444" />
+            {/* Gearwright — Interlocking 8T / 16T / 24T Clockwork Spur Gears */}
+            {/* Drive Gear (Pink) */}
+            <circle cx="9" cy="11" r="5" fill="#ff5c8a" />
+            <rect x="8" y="4" width="2" height="14" fill="#ff5c8a" />
+            <rect x="2" y="10" width="14" height="2" fill="#ff5c8a" />
+            <circle cx="9" cy="11" r="2" fill="#090d18" />
+            {/* Idler Gear (Gold) */}
+            <circle cx="17" cy="18" r="4" fill="#ffd84d" />
+            <rect x="16" y="12.5" width="2" height="11" fill="#ffd84d" />
+            <rect x="11.5" y="17" width="11" height="2" fill="#ffd84d" />
+            <circle cx="17" cy="18" r="1.5" fill="#090d18" />
+            {/* Output Target Dial Gear (Green) */}
+            <circle cx="23" cy="9" r="3.5" fill="#63e66d" />
+            <rect x="22" y="4" width="2" height="10" fill="#63e66d" />
+            <rect x="18" y="8" width="10" height="2" fill="#63e66d" />
+            <line x1="23" y1="9" x2="26" y2="6" stroke="#ffffff" strokeWidth="1.2" />
           </>
         );
 
@@ -698,18 +707,18 @@ export const GameIllustration: React.FC<GameIllustrationProps> = ({ game, size =
       case "twinStickArena":
         return (
           <>
-            {/* Arena Grid Floor */}
-            <rect x="3" y="3" width="24" height="24" fill="#0f172a" stroke="#334155" strokeWidth="1" rx="2" />
-            {/* Armored Combat Turret Body */}
-            <circle cx="15" cy="15" r="6" fill="#0284c7" stroke="#38bdf8" strokeWidth="1.2" />
-            <circle cx="15" cy="15" r="3" fill="#0f172a" />
-            {/* Twin Aimed Laser Barrels */}
-            <line x1="15" y1="13" x2="26" y2="7" stroke="#facc15" strokeWidth="2" />
-            <line x1="15" y1="17" x2="26" y2="11" stroke="#facc15" strokeWidth="2" />
-            {/* Surrounding Enemy Drones */}
-            <circle cx="6" cy="8" r="2.2" fill="#ef4444" />
-            <circle cx="7" cy="23" r="2.2" fill="#ef4444" />
-            <circle cx="24" cy="23" r="2.2" fill="#ef4444" />
+            {/* Symbiosis — Petri Dish Biome, Neural Symbiote & Organisms */}
+            <circle cx="15" cy="15" r="12" fill="#091522" stroke="#4de8e8" strokeWidth="1.2" />
+            {/* Green Flora Pods */}
+            <circle cx="8" cy="10" r="2.2" fill="#63e66d" />
+            <circle cx="10" cy="21" r="1.8" fill="#63e66d" />
+            {/* Neural Symbiote Link & Hijacked Grazer */}
+            <line x1="15" y1="15" x2="8" y2="10" stroke="#4de8e8" strokeWidth="1" strokeDasharray="1.5,1.5" />
+            <circle cx="15" cy="15" r="3.5" fill="#4de8e8" />
+            <circle cx="15" cy="15" r="1.4" fill="#ffffff" />
+            {/* Apex Predator Cell */}
+            <polygon points="20,17 24,14 23,20" fill="#ff5c8a" />
+            <circle cx="20" cy="9" r="2" fill="#ffd84d" />
           </>
         );
 
@@ -752,17 +761,17 @@ export const GameIllustration: React.FC<GameIllustrationProps> = ({ game, size =
       case "bossReactor":
         return (
           <>
-            {/* Void Vanguard Mechanical Boss Core */}
-            <circle cx="15" cy="15" r="9" fill="#0f172a" stroke="#475569" strokeWidth="1" />
-            {/* Rotating Segmented Red Armor Plates */}
-            <path d="M 15,6 A 9,9 0 0,1 24,15" fill="none" stroke="#ef4444" strokeWidth="3" />
-            <path d="M 15,24 A 9,9 0 0,1 6,15" fill="none" stroke="#ef4444" strokeWidth="3" />
-            {/* Pulsating Glowing Core Plasma */}
-            <circle cx="15" cy="15" r="4.5" fill="#f97316" stroke="#fde047" strokeWidth="1" />
-            <circle cx="15" cy="15" r="2" fill="#ffffff" />
-            {/* Twin Angular Laser Sweeps */}
-            <line x1="6" y1="6" x2="1" y2="1" stroke="#38bdf8" strokeWidth="1.5" />
-            <line x1="24" y1="24" x2="29" y2="29" stroke="#38bdf8" strokeWidth="1.5" />
+            {/* Eigenvalue Mirror — 2x2 Matrix Pads & Reflected Basis Vectors */}
+            <rect x="4" y="4" width="22" height="22" fill="#0f172a" stroke="#475569" strokeWidth="1" rx="2" />
+            <line x1="15" y1="4" x2="15" y2="26" stroke="#a879ff" strokeWidth="1.5" strokeDasharray="2,2" />
+            <line x1="4" y1="15" x2="26" y2="15" stroke="#334155" strokeWidth="1" />
+            {/* Orthogonal Basis Vectors (u' and v') */}
+            <line x1="15" y1="15" x2="23" y2="15" stroke="#4de8e8" strokeWidth="2" />
+            <polygon points="22,12.5 25,15 22,17.5" fill="#4de8e8" />
+            <line x1="15" y1="15" x2="15" y2="7" stroke="#ffd84d" strokeWidth="2" />
+            <polygon points="12.5,8 15,5 17.5,8" fill="#ffd84d" />
+            {/* Mirror Target Tile */}
+            <rect x="6" y="18" width="6" height="6" fill="#ff5c8a" rx="1" />
           </>
         );
       case "rail-blaster":
@@ -831,20 +840,17 @@ export const GameIllustration: React.FC<GameIllustrationProps> = ({ game, size =
       case "pixelJumper":
         return (
           <>
-            {/* Floating Cloud */}
-            <ellipse cx="22" cy="7" rx="5" ry="2.5" fill="#334155" />
-            {/* Green Alien Jumper in Mid-Air Bounce */}
-            <circle cx="15" cy="11" r="4" fill="#22c55e" stroke="#15803d" strokeWidth="0.8" />
-            <circle cx="13" cy="10" r="1.2" fill="#ffffff" />
-            <circle cx="17" cy="10" r="1.2" fill="#ffffff" />
-            <circle cx="13" cy="10" r="0.6" fill="#000000" />
-            <circle cx="17" cy="10" r="0.6" fill="#000000" />
-            <rect x="13" y="14" width="4" height="3" fill="#15803d" rx="1" />
-            {/* Wooden Spring Platform */}
-            <rect x="6" y="22" width="18" height="4" fill="#92400e" stroke="#78350f" strokeWidth="0.8" rx="1" />
-            {/* Coiled Golden Spring */}
-            <path d="M 13,22 Q 17,20 13,18 Q 17,16 15,15" fill="none" stroke="#facc15" strokeWidth="1.8" />
-            <circle cx="15" cy="15" r="1.2" fill="#ca8a04" />
+            {/* Shadow Puppeteer — Floating Candle Lantern & Solid Shadow Bridge */}
+            {/* Candle Lantern Flame */}
+            <circle cx="7" cy="9" r="4" fill="#ffd84d" opacity="0.25" />
+            <rect x="6" y="8" width="2" height="4" fill="#ffd84d" />
+            <circle cx="7" cy="7" r="1.3" fill="#ffffff" />
+            {/* Pillar Casting Solid Shadow Wedge */}
+            <rect x="12" y="13" width="3" height="12" fill="#cbd5e1" />
+            <polygon points="15,13 27,20 27,25 15,25" fill="#1e1b4b" stroke="#a879ff" strokeWidth="1" />
+            {/* Silhouette Runner Walking Up Shadow Bridge */}
+            <circle cx="20" cy="13.5" r="2" fill="#63e66d" />
+            <rect x="19" y="15.5" width="2.5" height="3.5" fill="#63e66d" />
           </>
         );
 
@@ -884,20 +890,17 @@ export const GameIllustration: React.FC<GameIllustrationProps> = ({ game, size =
       case "caveEscape":
         return (
           <>
-            {/* Jagged Cavern Ceiling Stalactites */}
-            <polygon points="2,2 6,9 11,3 16,8 21,2 25,7 28,2" fill="#1c1917" stroke="#44403c" strokeWidth="0.8" />
-            {/* Jagged Floor Stalagmites */}
-            <polygon points="2,28 7,22 12,28 17,21 21,28 28,28" fill="#1c1917" stroke="#44403c" strokeWidth="0.8" />
-            {/* Sci-Fi Lunar Cavern Lander Pod */}
-            <rect x="11" y="12" width="8" height="6" fill="#0284c7" stroke="#38bdf8" strokeWidth="0.8" rx="1" />
-            <ellipse cx="15" cy="12" rx="3" ry="2" fill="#e0f2fe" />
-            {/* Dual Rocket Thruster Exhaust Plumes */}
-            <polygon points="12,18 10,24 14,24" fill="#f97316" />
-            <polygon points="12,18 11,22 13,22" fill="#fde047" />
-            <polygon points="18,18 16,24 20,24" fill="#f97316" />
-            <polygon points="18,18 17,22 19,22" fill="#fde047" />
-            {/* Green Landing Beacon Platform */}
-            <rect x="22" y="24" width="5" height="2" fill="#22c55e" />
+            {/* Sonar Echo — Submersible Ping Arcs & Deep Trench Stalker */}
+            {/* Submersible Craft */}
+            <ellipse cx="10" cy="15" rx="4.5" ry="3" fill="#4de8e8" />
+            <rect x="5" y="14" width="2" height="2" fill="#ffd84d" />
+            {/* Expanding Acoustic Sonar Rings */}
+            <path d="M 16,10 A 7,7 0 0,1 16,20" fill="none" stroke="#4de8e8" strokeWidth="1.5" />
+            <path d="M 19,7 A 11,11 0 0,1 19,23" fill="none" stroke="#a879ff" strokeWidth="1.2" />
+            {/* Lurking Stalker Eyes */}
+            <circle cx="24" cy="11" r="1.3" fill="#ff5c8a" />
+            <circle cx="27" cy="11" r="1.3" fill="#ff5c8a" />
+            <rect x="22" y="23" width="5" height="3" fill="#ffd84d" />
           </>
         );
 
@@ -1594,19 +1597,17 @@ export const GameIllustration: React.FC<GameIllustrationProps> = ({ game, size =
       case "velocityRush":
         return (
           <>
-            {/* Speed Dash Motion Blur Streaks */}
-            <line x1="2" y1="16" x2="10" y2="16" stroke="#38bdf8" strokeWidth="1.5" opacity="0.6" />
-            <line x1="4" y1="12" x2="12" y2="12" stroke="#38bdf8" strokeWidth="1.5" opacity="0.8" />
-            <line x1="2" y1="20" x2="10" y2="20" stroke="#38bdf8" strokeWidth="1.5" opacity="0.6" />
-            {/* Leaping Speedrunner Pose */}
-            <circle cx="19" cy="10" r="3.5" fill="#3b82f6" />
-            <rect x="15" y="13" width="7" height="6" fill="#ef4444" rx="1" />
-            {/* Trailing Boost Foot */}
-            <polygon points="12,18 16,16 14,21" fill="#facc15" />
-            {/* Forward Kick Foot */}
-            <polygon points="22,17 26,19 24,22" fill="#facc15" />
-            {/* Golden Sonic Speed Ring */}
-            <ellipse cx="10" cy="10" r="2.5" fill="none" stroke="#fde047" strokeWidth="1" />
+            {/* Chromatic Shift — RGB Phasing Spotlight & Contrasting Platforms */}
+            <circle cx="15" cy="10" r="6" fill="#ff5c8a" opacity="0.28" />
+            <circle cx="11" cy="13" r="4" fill="#4da3ff" opacity="0.28" />
+            <circle cx="19" cy="13" r="4" fill="#63e66d" opacity="0.28" />
+            {/* Phasing Solid & Ghost RGB Platforms */}
+            <rect x="3" y="21" width="7" height="3" fill="#ff5c8a" />
+            <rect x="12" y="17" width="6" height="3" fill="#63e66d" />
+            <rect x="20" y="21" width="7" height="3" fill="none" stroke="#4da3ff" strokeWidth="1.2" strokeDasharray="1.5,1.5" />
+            {/* Prism Runner */}
+            <rect x="14" y="12" width="3" height="4.5" fill="#ffffff" />
+            <circle cx="15.5" cy="10.5" r="1.5" fill="#ffd84d" />
           </>
         );
 

@@ -2,9 +2,8 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import { Vector2 } from "../../core/math/vector";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
 
 interface ColonyNode {
   id: number;
@@ -34,105 +33,33 @@ export class CellColonyGame implements GameInstance {
   private targetHoverNodeId: number | null = null;
 
   private level: number = 1;
+  private readonly maxLevels: number = 3;
   private score: number = 0;
   private isWon: boolean = false;
+  private isCampaignWon: boolean = false;
   private isGameOver: boolean = false;
   private isPaused: boolean = false;
   private animTime: number = 0;
   private enemyAiTimer: number = 0;
 
-  private boundPointerDown?: (e: MouseEvent | PointerEvent) => void;
-  private boundPointerMove?: (e: MouseEvent | PointerEvent) => void;
-
   public init(ctx: GameContext): void {
     this.ctx = ctx;
     this.reset();
-    this.attachPointerControls();
-  }
-
-  private attachPointerControls(): void {
-    const getCanvasPos = (e: MouseEvent | PointerEvent) => {
-      const target = e.target as HTMLElement;
-      if (target && target.tagName === "CANVAS") {
-        const rect = target.getBoundingClientRect();
-        const scaleX = 600 / rect.width;
-        const scaleY = 700 / rect.height;
-        return new Vector2((e.clientX - rect.left) * scaleX, (e.clientY - rect.top) * scaleY);
-      }
-      return null;
-    };
-
-    this.boundPointerMove = (e: MouseEvent | PointerEvent) => {
-      if (this.isWon || this.isGameOver || this.isPaused) return;
-      const mousePos = getCanvasPos(e);
-      if (mousePos) {
-        let hoverId: number | null = null;
-        for (const n of this.nodes) {
-          if (mousePos.distance(n.pos) <= n.radius + 10) {
-            hoverId = n.id;
-            break;
-          }
-        }
-        this.targetHoverNodeId = hoverId;
-      }
-    };
-
-    this.boundPointerDown = (e: MouseEvent | PointerEvent) => {
-      if (this.isWon || this.isGameOver) {
-        if (this.isWon) this.nextLevel();
-        else this.reset();
-        return;
-      }
-
-      const mousePos = getCanvasPos(e);
-      if (!mousePos) return;
-
-      let clickedNode: ColonyNode | null = null;
-      for (const n of this.nodes) {
-        if (mousePos.distance(n.pos) <= n.radius + 12) {
-          clickedNode = n;
-          break;
-        }
-      }
-
-      if (clickedNode) {
-        if (this.selectedNodeId === null) {
-          // Select player source node
-          if (clickedNode.owner === "player") {
-            this.selectedNodeId = clickedNode.id;
-            this.ctx.audio?.playMove?.();
-          }
-        } else {
-          // If clicking the same node, deselect
-          if (clickedNode.id === this.selectedNodeId) {
-            this.selectedNodeId = null;
-          } else {
-            // Launch attack / transfer from selected to clicked
-            this.launchSpores(this.selectedNodeId, clickedNode.id, "player");
-            this.selectedNodeId = null;
-          }
-        }
-      } else {
-        this.selectedNodeId = null;
-      }
-    };
-
-    if (typeof window !== "undefined") {
-      window.addEventListener("pointerdown", this.boundPointerDown);
-      window.addEventListener("pointermove", this.boundPointerMove);
-    }
   }
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
     this.score = 0;
     this.level = 1;
+    this.isCampaignWon = false;
+    this.ctx.particles.clear();
     this.startLevel(this.level);
   }
 
   private startLevel(lvl: number): void {
     this.level = lvl;
     this.isWon = false;
+    this.isCampaignWon = false;
     this.isGameOver = false;
     this.isPaused = false;
     this.selectedNodeId = null;
@@ -144,14 +71,12 @@ export class CellColonyGame implements GameInstance {
     this.nodes = [];
 
     if (lvl === 1) {
-      // Tutorial: 1 Player Node vs 1 Neutral vs 1 Enemy
       this.nodes.push(
         { id: 0, pos: new Vector2(140, 360), radius: 36, owner: "player", count: 25, maxCount: 60, growthRate: 3, pulsePhase: 0 },
         { id: 1, pos: new Vector2(300, 360), radius: 30, owner: "neutral", count: 12, maxCount: 45, growthRate: 1, pulsePhase: 1 },
         { id: 2, pos: new Vector2(460, 360), radius: 36, owner: "enemy", count: 20, maxCount: 60, growthRate: 2.5, pulsePhase: 2 }
       );
     } else if (lvl === 2) {
-      // 4-Node Cross Matrix
       this.nodes.push(
         { id: 0, pos: new Vector2(150, 360), radius: 38, owner: "player", count: 30, maxCount: 70, growthRate: 3.5, pulsePhase: 0 },
         { id: 1, pos: new Vector2(300, 240), radius: 28, owner: "neutral", count: 15, maxCount: 40, growthRate: 1.5, pulsePhase: 1 },
@@ -159,7 +84,6 @@ export class CellColonyGame implements GameInstance {
         { id: 3, pos: new Vector2(450, 360), radius: 38, owner: "enemy", count: 28, maxCount: 70, growthRate: 3.2, pulsePhase: 3 }
       );
     } else {
-      // Multi-Front Complex Lab Dish
       this.nodes.push(
         { id: 0, pos: new Vector2(130, 260), radius: 36, owner: "player", count: 30, maxCount: 65, growthRate: 3.5, pulsePhase: 0 },
         { id: 1, pos: new Vector2(130, 460), radius: 32, owner: "player", count: 20, maxCount: 50, growthRate: 2.8, pulsePhase: 1 },
@@ -169,7 +93,7 @@ export class CellColonyGame implements GameInstance {
       );
     }
 
-    globalParticles.emitText(`STAGE ${this.level}: BIOSPHERE EXPEDITION`, 300, 340, "#38BDF8", 22);
+    this.ctx.particles.emitText(`STAGE ${this.level}: BIOSPHERE EXPEDITION`, 300, 340, "#38BDF8", 22);
   }
 
   private launchSpores(fromId: number, toId: number, owner: "player" | "enemy"): void {
@@ -177,13 +101,12 @@ export class CellColonyGame implements GameInstance {
     const toNode = this.nodes.find((n) => n.id === toId);
     if (!fromNode || !toNode || fromNode.count <= 2) return;
 
-    // Dispatch half the population
     const sendCount = Math.floor(fromNode.count / 2);
     fromNode.count -= sendCount;
 
     for (let i = 0; i < sendCount; i++) {
-      const offsetAngle = Math.random() * Math.PI * 2;
-      const offsetDist = Math.random() * (fromNode.radius * 0.5);
+      const offsetAngle = this.ctx.random.next() * Math.PI * 2;
+      const offsetDist = this.ctx.random.next() * (fromNode.radius * 0.5);
       const startPos = fromNode.pos.add(new Vector2(Math.cos(offsetAngle) * offsetDist, Math.sin(offsetAngle) * offsetDist));
 
       this.spores.push({
@@ -191,23 +114,75 @@ export class CellColonyGame implements GameInstance {
         targetPos: toNode.pos,
         targetNodeId: toNode.id,
         owner,
-        speed: 160 + Math.random() * 40,
+        speed: 160 + this.ctx.random.next() * 40,
         radius: 3.5,
       });
     }
 
     this.ctx.audio?.playRotate?.();
-    globalParticles.emitBurst(fromNode.pos.x, fromNode.pos.y, 8, [owner === "player" ? "#38BDF8" : "#EF4444", "#FFFFFF"], 30, 100);
+    this.ctx.particles.emitBurst(fromNode.pos.x, fromNode.pos.y, 8, [owner === "player" ? "#38BDF8" : "#EF4444", "#FFFFFF"], 30, 100);
   }
 
   public nextLevel(): void {
-    this.startLevel(this.level + 1);
+    if (this.level >= this.maxLevels) {
+      this.reset();
+    } else {
+      this.startLevel(this.level + 1);
+    }
   }
 
   public update(dt: number): void {
+    this.ctx.particles.update(dt);
     if (this.isPaused) return;
-    globalParticles.update(dt);
     this.animTime += dt;
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.isInside) {
+      const mousePos = new Vector2(ptr.x, ptr.y);
+      if (ptr.justPressed) {
+        if (this.isWon) {
+          this.nextLevel();
+          return;
+        }
+        if (this.isGameOver) {
+          this.reset();
+          return;
+        }
+
+        let clickedNode: ColonyNode | null = null;
+        for (const n of this.nodes) {
+          if (mousePos.distance(n.pos) <= n.radius + 12) {
+            clickedNode = n;
+            break;
+          }
+        }
+
+        if (clickedNode) {
+          if (this.selectedNodeId === null) {
+            if (clickedNode.owner === "player") {
+              this.selectedNodeId = clickedNode.id;
+              this.ctx.audio?.playMove?.();
+            }
+          } else if (clickedNode.id === this.selectedNodeId) {
+            this.selectedNodeId = null;
+          } else {
+            this.launchSpores(this.selectedNodeId, clickedNode.id, "player");
+            this.selectedNodeId = null;
+          }
+        } else {
+          this.selectedNodeId = null;
+        }
+      } else if (!this.isWon && !this.isGameOver) {
+        let hoverId: number | null = null;
+        for (const n of this.nodes) {
+          if (mousePos.distance(n.pos) <= n.radius + 10) {
+            hoverId = n.id;
+            break;
+          }
+        }
+        this.targetHoverNodeId = hoverId;
+      }
+    }
 
     // 1. Biological Growth on Nodes
     for (const node of this.nodes) {
@@ -240,22 +215,18 @@ export class CellColonyGame implements GameInstance {
       spore.pos = spore.pos.add(dir.scale(spore.speed * dt));
 
       if (spore.pos.distance(targetNode.pos) <= targetNode.radius) {
-        // Spore arrived at destination node
         if (targetNode.owner === spore.owner) {
-          // Friendly reinforcement
           targetNode.count = Math.min(targetNode.maxCount, targetNode.count + 1);
         } else {
-          // Attack / invasion
           targetNode.count -= 1;
           if (targetNode.count <= 0) {
-            // Node conquered!
             targetNode.owner = spore.owner;
             targetNode.count = 5;
             this.ctx.audio?.playPowerUp?.();
 
             const winCol = spore.owner === "player" ? "#34D399" : "#EF4444";
-            globalParticles.emitBurst(targetNode.pos.x, targetNode.pos.y, 25, [winCol, "#FFFFFF"], 60, 200);
-            globalParticles.emitText(spore.owner === "player" ? "+NODE CONQUERED!" : "NODE LOST!", targetNode.pos.x, targetNode.pos.y - 30, winCol, 15);
+            this.ctx.particles.emitBurst(targetNode.pos.x, targetNode.pos.y, 25, [winCol, "#FFFFFF"], 60, 200);
+            this.ctx.particles.emitText(spore.owner === "player" ? "+NODE CONQUERED!" : "NODE LOST!", targetNode.pos.x, targetNode.pos.y - 30, winCol, 15);
           }
         }
 
@@ -270,15 +241,19 @@ export class CellColonyGame implements GameInstance {
     if (enemyNodes.length === 0 && this.spores.every((s) => s.owner !== "enemy") && !this.isWon) {
       this.isWon = true;
       this.score += 2500 * this.level;
-      this.ctx.session.setStatus("ready");
       this.ctx.audio?.playVictory?.();
-      globalParticles.emitBurst(300, 350, 60, ["#34D399", "#38BDF8", "#FBBF24", "#FFFFFF"], 100, 320);
-      globalParticles.emitText("COLONY EXPANSION COMPLETE!", 300, 140, "#34D399", 24);
+      this.ctx.particles.emitBurst(300, 350, 60, ["#34D399", "#38BDF8", "#FBBF24", "#FFFFFF"], 100, 320);
+      this.ctx.particles.emitText("COLONY EXPANSION COMPLETE!", 300, 140, "#34D399", 24);
+      if (this.level >= this.maxLevels) {
+        this.isCampaignWon = true;
+        this.score += 3000;
+        this.ctx.session.endSession("won");
+      }
     } else if (playerNodes.length === 0 && this.spores.every((s) => s.owner !== "player") && !this.isGameOver) {
       this.isGameOver = true;
-      this.ctx.session.setStatus("ready");
+      this.ctx.session.endSession("lost");
       this.ctx.audio?.playExplosion?.();
-      globalParticles.emitText("COLONY OVERRUN!", 300, 140, "#EF4444", 24);
+      this.ctx.particles.emitText("COLONY OVERRUN!", 300, 140, "#EF4444", 24);
     }
   }
 
@@ -286,10 +261,7 @@ export class CellColonyGame implements GameInstance {
     const enemyNodes = this.nodes.filter((n) => n.owner === "enemy" && n.count >= 12);
     if (enemyNodes.length === 0) return;
 
-    // Pick a strong enemy node
-    const source = enemyNodes[Math.floor(Math.random() * enemyNodes.length)];
-
-    // Find nearest vulnerable non-enemy node
+    const source = enemyNodes[Math.floor(this.ctx.random.next() * enemyNodes.length)];
     const candidates = this.nodes.filter((n) => n.id !== source.id && n.owner !== "enemy");
     if (candidates.length > 0) {
       candidates.sort((a, b) => a.count - b.count);
@@ -310,22 +282,32 @@ export class CellColonyGame implements GameInstance {
       return;
     }
 
-    if (action === "RESTART") {
+    if (action === "ACTION_PRIMARY" || action === "CONFIRM") {
+      // Keyboard fallback: launch from strongest player node to weakest non-player node
+      const pNodes = this.nodes.filter((n) => n.owner === "player").sort((a, b) => b.count - a.count);
+      const targets = this.nodes.filter((n) => n.owner !== "player").sort((a, b) => a.count - b.count);
+      if (pNodes.length > 0 && targets.length > 0) {
+        this.launchSpores(pNodes[0].id, targets[0].id, "player");
+      }
+    } else if (action === "RESTART") {
       this.reset();
     }
   }
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {
-    if (typeof window !== "undefined") {
-      if (this.boundPointerDown) window.removeEventListener("pointerdown", this.boundPointerDown);
-      if (this.boundPointerMove) window.removeEventListener("pointermove", this.boundPointerMove);
-    }
-  }
+  public destroy(): void { this.ctx.particles.clear(); }
 
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
+  public getTelemetry(): HudMetric[] {
+    const pCount = this.nodes.filter((n) => n.owner === "player").length;
+    const eCount = this.nodes.filter((n) => n.owner === "enemy").length;
+    return [
+      { label: "STAGE", value: `${this.level}/${this.maxLevels}`, accent: "cyan" },
+      { label: "NODES", value: `${pCount}v${eCount}`, accent: "yellow" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -386,7 +368,6 @@ export class CellColonyGame implements GameInstance {
     // 3. Render Colony Membrane Nodes
     for (const node of this.nodes) {
       const isSelected = this.selectedNodeId === node.id;
-      const isHover = this.targetHoverNodeId === node.id;
       const pulse = Math.sin(node.pulsePhase) * 2;
 
       let baseColor = "#FBBF24"; // Neutral (Amber)
@@ -480,13 +461,13 @@ export class CellColonyGame implements GameInstance {
     }
 
     // 5. Particle FX
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // 6. Top Tactical HUD
     pr.drawRect(16, 12, w - 32, 44, "rgba(15, 23, 42, 0.94)", true);
     pr.drawRect(16, 12, w - 32, 44, "#38BDF8", false);
 
-    pr.drawText(`STAGE ${this.level} • BIOSPHERE CONQUEST`, 28, 28, {
+    pr.drawText(`STAGE ${this.level}/${this.maxLevels} • BIOSPHERE CONQUEST`, 28, 28, {
       size: 12.5,
       color: "#38BDF8",
       font: "system-ui, -apple-system, sans-serif",
@@ -503,8 +484,8 @@ export class CellColonyGame implements GameInstance {
     pr.drawRect(16, h - 54, w - 32, 42, "rgba(15, 23, 42, 0.94)", true);
     pr.drawRect(16, h - 54, w - 32, 42, "#334155", false);
 
-    pr.drawText("[HOW TO PLAY: CLICK YOUR BLUE NODE  $\to$  CLICK TARGET TO SEND SPORES]", w / 2, h - 28, {
-      size: 11,
+    pr.drawText("[CLICK BLUE NODE -> CLICK TARGET TO SEND SPORES  •  SPACE: AUTO-RAID]", w / 2, h - 28, {
+      size: 10.5,
       color: "#FBBF24",
       align: "center",
       font: "monospace",
@@ -514,14 +495,14 @@ export class CellColonyGame implements GameInstance {
     if (this.isWon) {
       pr.drawRect(0, h / 2 - 50, w, 100, "rgba(8, 14, 28, 0.96)", true);
       pr.drawRect(0, h / 2 - 50, w, 100, "#34D399", false);
-      pr.drawText("STAGE CONQUERED — VIRUS ERADICATED!", w / 2, h / 2 - 12, {
-        size: 20,
+      pr.drawText(this.isCampaignWon ? "BIOSPHERE CAMPAIGN VICTORY!" : "STAGE CONQUERED — VIRUS ERADICATED!", w / 2, h / 2 - 12, {
+        size: 19,
         color: "#34D399",
         align: "center",
         font: "system-ui, -apple-system, sans-serif",
       });
-      pr.drawText("CLICK ANYWHERE OR PRESS [SPACE] FOR NEXT STAGE", w / 2, h / 2 + 18, {
-        size: 13,
+      pr.drawText(this.isCampaignWon ? "PRESS [R] TO PLAY AGAIN" : "CLICK ANYWHERE OR PRESS [SPACE] FOR NEXT STAGE", w / 2, h / 2 + 18, {
+        size: 12.5,
         color: "#FFFFFF",
         align: "center",
         font: "monospace",

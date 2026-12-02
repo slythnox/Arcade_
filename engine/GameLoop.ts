@@ -1,7 +1,7 @@
 import { FIXED_DT, MAX_FRAME_DELTA } from "../core/constants/timing";
 
 export type UpdateCallback = (dt: number) => void;
-export type RenderCallback = () => void;
+export type RenderCallback = (alpha: number) => void;
 export type FPSCallback = (fps: number) => void;
 
 /**
@@ -40,9 +40,9 @@ export class GameLoop {
     this.accumulator = 0;
     this.lastTime = performance.now();
     this.frameCounter = 0;
-    this.fpsTimer = performance.now();
+    this.fpsTimer = this.lastTime;
 
-    this.tick();
+    this.rafId = requestAnimationFrame(this.tick);
   }
 
   public stop(): void {
@@ -76,6 +76,24 @@ export class GameLoop {
     return this.isPaused;
   }
 
+  public getAlpha(): number {
+    return this.accumulator / FIXED_DT;
+  }
+
+  /**
+   * Deterministically advances the simulation by an exact number of fixed ticks
+   * without relying on requestAnimationFrame or wall-clock time.
+   */
+  public stepTicks(count: number, renderAfter: boolean = true): void {
+    const steps = Math.max(0, Math.floor(count));
+    for (let i = 0; i < steps; i++) {
+      this.onUpdate(FIXED_DT);
+    }
+    if (renderAfter && steps > 0) {
+      this.onRender(0);
+    }
+  }
+
   private tick = (): void => {
     if (!this.isRunning) return;
 
@@ -98,8 +116,8 @@ export class GameLoop {
       }
     }
 
-    // Render frame
-    this.onRender();
+    // Render frame with sub-step interpolation factor alpha in [0, 1)
+    this.onRender(this.accumulator / FIXED_DT);
 
     // FPS calculations
     this.frameCounter++;

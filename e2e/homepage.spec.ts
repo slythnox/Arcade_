@@ -6,15 +6,15 @@ test.describe("Homepage — arcade shell", () => {
     await page.goto("/");
   });
 
-  test("loads with game grid visible", async ({ page }) => {
+  test("loads with all 60 game cards visible", async ({ page }) => {
     // Hero headline
     await expect(page.locator("h1")).toBeVisible();
 
-    // At least one game card renders
+    // All 60 registered game cards render
     const cards = page.locator("[data-testid='game-card']");
     await expect(cards.first()).toBeVisible({ timeout: 5000 });
     const count = await cards.count();
-    expect(count).toBeGreaterThan(10);
+    expect(count).toBe(60);
   });
 
   test("search filters game cards live", async ({ page }) => {
@@ -22,7 +22,7 @@ test.describe("Homepage — arcade shell", () => {
     await expect(input).toBeVisible();
 
     const initialCards = await page.locator("[data-testid='game-card']").count();
-    expect(initialCards).toBeGreaterThan(0);
+    expect(initialCards).toBe(60);
 
     await input.fill("tetris");
     await page.waitForTimeout(300); // debounce
@@ -44,48 +44,49 @@ test.describe("Homepage — arcade shell", () => {
     await page.waitForTimeout(300);
 
     const cards = await page.locator("[data-testid='game-card']").count();
-    expect(cards).toBeGreaterThan(50);
+    expect(cards).toBe(60);
   });
 
-  test("LABS tab shows lab experiments", async ({ page }) => {
-    const labsTab = page.locator("button", { hasText: /labs/i });
-    await expect(labsTab).toBeVisible();
-    await labsTab.click();
-
-    // Labs cards should appear
-    const cards = page.locator("[data-testid='game-card']");
-    await expect(cards.first()).toBeVisible({ timeout: 5000 });
-    const count = await cards.count();
-    expect(count).toBeGreaterThanOrEqual(14);
+  test("clicking START! on a game card navigates to /games/[slug]", async ({ page }) => {
+    const firstCardStart = page.locator("[data-testid='game-card']").first().locator("a.start-game-btn");
+    await expect(firstCardStart).toBeVisible();
+    await firstCardStart.click();
+    await expect(page).toHaveURL(/\/games\/.+/);
   });
 
-  test("GAMES tab restores arcade games", async ({ page }) => {
-    // Switch to labs
-    const labsTab = page.locator("button", { hasText: /labs/i });
-    await labsTab.click();
-    await page.waitForTimeout(200);
-
-    // Switch back to games
-    const gamesTab = page.locator("button", { hasText: /games/i });
-    await gamesTab.click();
-    await page.waitForTimeout(200);
-
-    const count = await page.locator("[data-testid='game-card']").count();
-    expect(count).toBeGreaterThan(50);
+  test("desktop homepage visual baseline (1280x720)", async ({ page }) => {
+    await page.addInitScript(() => {
+      let s = 1337;
+      Math.random = () => {
+        s = (s * 1664525 + 1013904223) >>> 0;
+        return s / 4294967296;
+      };
+    });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/", { waitUntil: "networkidle" });
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page.locator("[data-testid='game-card']").first()).toBeVisible({ timeout: 5000 });
+    await expect(page).toHaveScreenshot("homepage-desktop.png", {
+      animations: "disabled",
+      maxDiffPixelRatio: 0.02,
+    });
   });
 
-  test("clicking a game card navigates to /games/[slug]", async ({ page }) => {
-    const firstCard = page.locator("[data-testid='game-card']").first();
-    await firstCard.click();
-    await expect(page).toHaveURL(/\/games\//);
-  });
-
-  test("LABS tab — clicking a card navigates to /labs/[slug]", async ({ page }) => {
-    const labsTab = page.locator("button", { hasText: /labs/i });
-    await labsTab.click();
-
-    const firstCard = page.locator("[data-testid='game-card']").first();
-    await firstCard.click();
-    await expect(page).toHaveURL(/\/labs\//);
+  test("mobile homepage visual baseline (390x844)", async ({ page }) => {
+    await page.addInitScript(() => {
+      let s = 1337;
+      Math.random = () => {
+        s = (s * 1664525 + 1013904223) >>> 0;
+        return s / 4294967296;
+      };
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/", { waitUntil: "networkidle" });
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page.locator("[data-testid='game-card']").first()).toBeVisible({ timeout: 5000 });
+    await expect(page).toHaveScreenshot("homepage-mobile.png", {
+      animations: "disabled",
+      maxDiffPixelRatio: 0.02,
+    });
   });
 });

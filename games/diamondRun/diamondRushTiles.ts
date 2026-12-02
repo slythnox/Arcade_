@@ -233,7 +233,7 @@ export function drawDiamondRushExplorer(
   facing: "left" | "right" = "right",
   animFrame: number = 0,
   isWalking: boolean = false,
-  isClimbing: boolean = false,
+  _isClimbing: boolean = false,
   isPushing: boolean = false
 ): void {
   pr.save();

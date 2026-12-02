@@ -2,9 +2,16 @@
 import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import { Vector2 } from "../../core/math/vector";
-import type { CarPhysicsState, CircuitDefinition, SkidMark, SmokeParticle, CrashDebrisParticle, SectorSplit } from "./types";
+import type {
+  CarPhysicsState,
+  CircuitDefinition,
+  SkidMark,
+  SmokeParticle,
+  CrashDebrisParticle,
+  SectorSplit,
+} from "./types";
 import { HOTLAP_CIRCUITS } from "./tracks";
 import { TrackSpline } from "./spline";
 import { HotlapPhysics, DEFAULT_PHYSICS_PARAMS } from "./physics";
@@ -17,6 +24,7 @@ export class HotlapGame implements GameInstance {
   private circuit!: CircuitDefinition;
   private spline!: TrackSpline;
   private ghostManager!: GhostManager;
+  private lastProj!: ReturnType<TrackSpline["project"]>;
 
   // Car Physics State
   private car!: CarPhysicsState;
@@ -24,13 +32,12 @@ export class HotlapGame implements GameInstance {
   private smokeBuffer: SmokeParticle[] = [];
   private debrisBuffer: CrashDebrisParticle[] = [];
 
-  // Input State
+  // Keyboard & Pointer Input State
   private leftPressed: boolean = false;
   private rightPressed: boolean = false;
   private upPressed: boolean = false;
   private downPressed: boolean = false;
   private handbrakePressed: boolean = false;
-  private cleanupCanvasListeners: (() => void) | null = null;
 
   // Timing & Lap State
   private lapTime: number = 0;
@@ -50,88 +57,8 @@ export class HotlapGame implements GameInstance {
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
+    this.score = 0;
     this.loadCircuit(0);
-    this.setupDirectTouchListeners();
-  }
-
-  private setupDirectTouchListeners(): void {
-    try {
-      const canvas = (this.ctx.renderer as unknown as { getContext?: () => { canvas?: HTMLCanvasElement } }).getContext?.()?.canvas;
-      if (canvas && typeof canvas.addEventListener === "function") {
-        const activePointers = new Map<number, { x: number; y: number }>();
-
-        const evaluatePointers = () => {
-          let left = false;
-          let right = false;
-          let up = false;
-          let down = false;
-
-          for (const pt of activePointers.values()) {
-            if (pt.x < 0.5) {
-              // Left half of screen is steering
-              if (pt.x < 0.25) {
-                left = true;
-              } else {
-                right = true;
-              }
-            } else {
-              // Right half of screen is throttle / brake
-              if (pt.y < 0.55) {
-                up = true;
-              } else {
-                down = true;
-              }
-            }
-          }
-
-          this.leftPressed = left;
-          this.rightPressed = right;
-          this.upPressed = up;
-          this.downPressed = down;
-        };
-
-        const onDown = (e: PointerEvent) => {
-          const rect = canvas.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0) {
-            activePointers.set(e.pointerId, {
-              x: (e.clientX - rect.left) / rect.width,
-              y: (e.clientY - rect.top) / rect.height,
-            });
-            evaluatePointers();
-          }
-        };
-
-        const onMove = (e: PointerEvent) => {
-          if (activePointers.has(e.pointerId)) {
-            const rect = canvas.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0) {
-              activePointers.set(e.pointerId, {
-                x: (e.clientX - rect.left) / rect.width,
-                y: (e.clientY - rect.top) / rect.height,
-              });
-              evaluatePointers();
-            }
-          }
-        };
-
-        const onUp = (e: PointerEvent) => {
-          activePointers.delete(e.pointerId);
-          evaluatePointers();
-        };
-
-        canvas.addEventListener("pointerdown", onDown);
-        canvas.addEventListener("pointermove", onMove);
-        canvas.addEventListener("pointerup", onUp);
-        canvas.addEventListener("pointercancel", onUp);
-
-        this.cleanupCanvasListeners = () => {
-          canvas.removeEventListener("pointerdown", onDown);
-          canvas.removeEventListener("pointermove", onMove);
-          canvas.removeEventListener("pointerup", onUp);
-          canvas.removeEventListener("pointercancel", onUp);
-        };
-      }
-    } catch {}
   }
 
   public loadCircuit(idx: number): void {
@@ -141,6 +68,7 @@ export class HotlapGame implements GameInstance {
     this.ghostManager = new GhostManager(this.circuit.id);
 
     this.resetCar();
+    this.lastProj = this.spline.project(this.car.pos.x, this.car.pos.y);
     this.skidBuffer = [];
     this.smokeBuffer = [];
     this.debrisBuffer = [];
@@ -184,50 +112,75 @@ export class HotlapGame implements GameInstance {
   public update(dt: number): void {
     if (this.isPaused) return;
 
-    // 1. Process Steering & Pedal Inputs with Progressive Damping
+    const pointer = this.ctx.input.getPointer();
+    const w = this.ctx.renderer?.getWidth?.() || 600;
+    const h = this.ctx.renderer?.getHeight?.() || 700;
+
+    let touchLeft = false;
+    let touchRight = false;
+    let touchUp = false;
+    let touchDown = false;
+    if (pointer.isDown && pointer.isInside) {
+      const nx = pointer.x / w;
+      const ny = pointer.y / h;
+      if (nx < 0.5) {
+        if (nx < 0.25) touchLeft = true;
+        else touchRight = true;
+      } else {
+        if (ny < 0.55) touchUp = true;
+        else touchDown = true;
+      }
+    }
+
+    const effLeft = this.leftPressed || touchLeft;
+    const effRight = this.rightPressed || touchRight;
+    const effUp = this.upPressed || touchUp;
+    const effDown = this.downPressed || touchDown;
+
+    // 1. Steering & Pedals
     if (!this.car.isCrashed) {
       let targetSteer = 0;
-      if (this.leftPressed && !this.rightPressed) targetSteer = -1;
-      else if (this.rightPressed && !this.leftPressed) targetSteer = 1;
+      if (effLeft && !effRight) targetSteer = -1;
+      else if (effRight && !effLeft) targetSteer = 1;
 
-      // Progressive steering ramp for smooth touch/gamepad steering
       const steerRampRate = targetSteer !== 0 ? 14.0 : 18.0;
       this.car.steerAngle += (targetSteer - this.car.steerAngle) * Math.min(1.0, dt * steerRampRate);
       if (Math.abs(this.car.steerAngle) < 0.01 && targetSteer === 0) {
         this.car.steerAngle = 0;
       }
 
-      this.car.throttle = this.upPressed ? 1 : 0;
-      this.car.brake = this.downPressed ? 1 : 0;
+      this.car.throttle = effUp ? 1 : 0;
+      this.car.brake = effDown ? 1 : 0;
       this.car.handbrake = this.handbrakePressed;
     }
 
-    // 2. Surface Query via Spline Centerline Projection
+    // 2. Single Surface Query via Spline Centerline Projection
     const proj = this.spline.project(this.car.pos.x, this.car.pos.y);
+    this.lastProj = proj;
     this.car.isOnGrass = !proj.isOnTrack && !proj.isOnKerb;
     this.car.isOnKerb = proj.isOnKerb;
 
-    // 3. Boundary Collision Detection -> CRASH
-    const barrierLimit = (this.circuit.width / 2) + 20;
+    // 3. Boundary Collision -> Crash
+    const barrierLimit = this.circuit.width / 2 + 20;
     if (Math.abs(proj.lateralOffset) > barrierLimit && !this.car.isCrashed) {
       this.triggerCrash(proj.nearestSample);
     }
 
-    // 4. Crash State Update
+    // 4. Crash State or Physics Simulation
     if (this.car.isCrashed) {
       this.car.crashTimer -= dt;
       this.car.angle += dt * 5;
-      this.car.vel = this.car.vel.scale(0.85);
+      this.car.vel = this.car.vel.scale(Math.pow(0.85, dt * 60));
       this.car.speed = this.car.vel.magnitude();
       this.car.pos = this.car.pos.add(this.car.vel.scale(dt));
 
-      if (Math.random() < 0.5) {
+      if (this.ctx.random.next() < 0.5 && this.smokeBuffer.length < 120) {
         this.smokeBuffer.push({
-          x: this.car.pos.x + (Math.random() - 0.5) * 12,
-          y: this.car.pos.y + (Math.random() - 0.5) * 12,
-          vx: (Math.random() - 0.5) * 40,
-          vy: (Math.random() - 0.5) * 40 - 20,
-          size: 4 + Math.random() * 8,
+          x: this.car.pos.x + (this.ctx.random.next() - 0.5) * 12,
+          y: this.car.pos.y + (this.ctx.random.next() - 0.5) * 12,
+          vx: (this.ctx.random.next() - 0.5) * 40,
+          vy: (this.ctx.random.next() - 0.5) * 40 - 20,
+          size: 4 + this.ctx.random.next() * 8,
           alpha: 0.8,
           color: "#ff3d5a",
         });
@@ -237,47 +190,61 @@ export class HotlapGame implements GameInstance {
         this.repositionToTrack(proj.nearestSample);
       }
     } else {
-      // 5. Normal Physics Simulation
       const physicsParams = {
         ...DEFAULT_PHYSICS_PARAMS,
         gravityFactor: this.circuit.gravityFactor,
         tireGripAsphalt: this.circuit.baseGrip,
       };
-      HotlapPhysics.updateCar(this.car, physicsParams, dt, this.skidBuffer, this.smokeBuffer);
+      HotlapPhysics.updateCar(
+        this.car,
+        physicsParams,
+        dt,
+        this.skidBuffer,
+        this.smokeBuffer,
+        () => this.ctx.random.next()
+      );
     }
 
-    // 6. Smooth Camera Follow
+    if (this.skidBuffer.length > 260) {
+      this.skidBuffer.splice(0, this.skidBuffer.length - 260);
+    }
+    if (this.smokeBuffer.length > 120) {
+      this.smokeBuffer.splice(0, this.smokeBuffer.length - 120);
+    }
+    if (this.debrisBuffer.length > 120) {
+      this.debrisBuffer.splice(0, this.debrisBuffer.length - 120);
+    }
+
+    // 6. Smooth dt-Invariant Camera Follow
     const targetCamX = this.car.pos.x + Math.cos(this.car.angle) * (this.car.speed * 0.25);
     const targetCamY = this.car.pos.y + Math.sin(this.car.angle) * (this.car.speed * 0.25);
-    this.cameraPos.x += (targetCamX - this.cameraPos.x) * 0.12;
-    this.cameraPos.y += (targetCamY - this.cameraPos.y) * 0.12;
+    const camFollow = 1 - Math.exp(-7.6 * dt);
+    this.cameraPos.x += (targetCamX - this.cameraPos.x) * camFollow;
+    this.cameraPos.y += (targetCamY - this.cameraPos.y) * camFollow;
 
-    const targetZoom = 0.90 - Math.min(0.20, (this.car.speed / 680) * 0.20);
-    this.cameraZoom += (targetZoom - this.cameraZoom) * 0.05;
+    const targetZoom = 0.9 - Math.min(0.2, (this.car.speed / 680) * 0.2);
+    this.cameraZoom += (targetZoom - this.cameraZoom) * (1 - Math.exp(-3.1 * dt));
 
-    // 7. Update Smoke & Debris Particles
+    // 7. Update Smoke & Crash Debris Particles
     for (let i = this.smokeBuffer.length - 1; i >= 0; i--) {
       const p = this.smokeBuffer[i];
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.alpha -= dt * 1.2;
       p.size += dt * 3;
-      if (p.alpha <= 0) {
-        this.smokeBuffer.splice(i, 1);
-      }
+      if (p.alpha <= 0) this.smokeBuffer.splice(i, 1);
     }
 
+    const debrisDrag = Math.pow(0.95, dt * 60);
     for (let i = this.debrisBuffer.length - 1; i >= 0; i--) {
       const d = this.debrisBuffer[i];
       d.x += d.vx * dt;
       d.y += d.vy * dt;
       d.rotation += d.rotSpeed * dt;
-      d.vx *= 0.95;
-      d.vy *= 0.95;
+      d.vx *= debrisDrag;
+      d.vy *= debrisDrag;
       d.alpha -= dt * 0.8;
-      if (d.alpha <= 0) {
-        this.debrisBuffer.splice(i, 1);
-      }
+      if (d.alpha <= 0) this.debrisBuffer.splice(i, 1);
     }
 
     // 8. Lap & Sector Tracking
@@ -285,27 +252,25 @@ export class HotlapGame implements GameInstance {
       this.lapTime += dt;
       const currProgress = proj.progress;
 
-      // Sector 1 Split (33% progress)
       if (!this.passedS1 && this.prevProgress < 0.33 && currProgress >= 0.33) {
         this.passedS1 = true;
         this.sectors.s1Time = this.lapTime;
+        this.score += 150;
         this.ctx.audio?.playCoin();
       }
 
-      // Sector 2 Split (66% progress)
       if (!this.passedS2 && this.prevProgress < 0.66 && currProgress >= 0.66) {
         this.passedS2 = true;
         this.sectors.s2Time = this.lapTime;
+        this.score += 150;
         this.ctx.audio?.playCoin();
       }
 
-      // Lap Completion Trigger (crossing finish line 0.85 -> 0.15)
       if (this.prevProgress > 0.85 && currProgress < 0.15) {
         this.completeLap();
       }
       this.prevProgress = currProgress;
 
-      // 9. Record Ghost Sample
       if (this.isLapValid) {
         this.ghostManager.recordTick(
           dt,
@@ -319,13 +284,13 @@ export class HotlapGame implements GameInstance {
       }
     }
 
-    // 10. Engine Sound Synthesis
+    // 9. Engine Sound Synthesis
     this.audioTimer += dt;
     if (this.audioTimer > 0.08 && this.car.speed > 5 && !this.car.isCrashed) {
       this.audioTimer = 0;
       const rpmFreq = 80 + (this.car.speed / 680) * 340;
       if (this.car.driftSlip > 50) {
-        this.ctx.audio?.playTone(600 + Math.random() * 300, "sawtooth", 50, 0.08);
+        this.ctx.audio?.playTone(600 + this.ctx.random.next() * 300, "sawtooth", 50, 0.08);
       } else {
         this.ctx.audio?.playTone(rpmFreq, "square", 60, 0.06);
       }
@@ -340,18 +305,18 @@ export class HotlapGame implements GameInstance {
 
     const colors = ["#ff3d5a", "#ffd84d", "#ffffff", "#1a2233", "#4de8e8"];
     for (let i = 0; i < 25; i++) {
-      const angle = Math.random() * Math.PI * 2;
-      const speed = 60 + Math.random() * 220;
+      const angle = this.ctx.random.next() * Math.PI * 2;
+      const speed = 60 + this.ctx.random.next() * 220;
       this.debrisBuffer.push({
         x: this.car.pos.x,
         y: this.car.pos.y,
         vx: Math.cos(angle) * speed,
         vy: Math.sin(angle) * speed,
-        size: 3 + Math.random() * 5,
-        rotation: Math.random() * Math.PI * 2,
-        rotSpeed: (Math.random() - 0.5) * 15,
+        size: 3 + this.ctx.random.next() * 5,
+        rotation: this.ctx.random.next() * Math.PI * 2,
+        rotSpeed: (this.ctx.random.next() - 0.5) * 15,
         alpha: 1.0,
-        color: colors[Math.floor(Math.random() * colors.length)],
+        color: colors[Math.floor(this.ctx.random.next() * colors.length)],
       });
     }
   }
@@ -405,7 +370,6 @@ export class HotlapGame implements GameInstance {
   }
 
   public render(renderer: Renderer): void {
-    // 1. Render Track & Kerbs
     HotlapRenderer.renderTrack(
       renderer,
       this.spline,
@@ -415,7 +379,6 @@ export class HotlapGame implements GameInstance {
       this.cameraZoom
     );
 
-    // 2. Render Skids, Smoke & Crash Debris
     HotlapRenderer.renderSkidsAndSmoke(
       renderer,
       this.skidBuffer,
@@ -426,7 +389,6 @@ export class HotlapGame implements GameInstance {
       this.cameraZoom
     );
 
-    // 3. Render Ghost Car (if personal best exists)
     if (!this.car.isCrashed) {
       const ghost = this.ghostManager.getGhostAtTime(this.lapTime);
       if (ghost) {
@@ -457,7 +419,6 @@ export class HotlapGame implements GameInstance {
       }
     }
 
-    // 4. Render Player Car
     HotlapRenderer.renderCar(
       renderer,
       this.car,
@@ -467,8 +428,7 @@ export class HotlapGame implements GameInstance {
       this.cameraZoom
     );
 
-    // 5. Render F1 Telemetry HUD
-    const proj = this.spline.project(this.car.pos.x, this.car.pos.y);
+    const proj = this.lastProj ?? this.spline.project(this.car.pos.x, this.car.pos.y);
     const liveDelta = this.ghostManager.getLiveDelta(proj.progress, this.lapTime);
 
     HotlapRenderer.renderHUD(
@@ -488,9 +448,7 @@ export class HotlapGame implements GameInstance {
 
   public handleInput(action: GameAction, isPressed: boolean): void {
     if (this.car.isCrashed) {
-      if (action === "RESTART" && isPressed) {
-        this.reset(1337);
-      }
+      if (action === "RESTART" && isPressed) this.reset();
       return;
     }
 
@@ -519,14 +477,7 @@ export class HotlapGame implements GameInstance {
         }
         break;
       case "RESTART":
-        if (isPressed) {
-          this.reset(1337);
-        }
-        break;
-      case "PAUSE":
-        if (isPressed) {
-          this.isPaused = !this.isPaused;
-        }
+        if (isPressed) this.reset();
         break;
     }
   }
@@ -539,15 +490,13 @@ export class HotlapGame implements GameInstance {
     this.isPaused = false;
   }
 
-  public reset(_seed?: number): void {
+  public reset(seed?: number): void {
+    if (seed !== undefined) this.ctx.random.reset(seed);
+    this.score = 0;
     this.loadCircuit(this.circuitIdx);
   }
 
   public destroy(): void {
-    if (this.cleanupCanvasListeners) {
-      this.cleanupCanvasListeners();
-      this.cleanupCanvasListeners = null;
-    }
     this.skidBuffer = [];
     this.smokeBuffer = [];
     this.debrisBuffer = [];
@@ -559,5 +508,13 @@ export class HotlapGame implements GameInstance {
 
   public getLevel(): number {
     return this.circuitIdx + 1;
+  }
+
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "LAP", value: this.currentLap, accent: "cyan" },
+      { label: "TIME", value: `${this.lapTime.toFixed(1)}s`, accent: "yellow" },
+      { label: "BEST", value: this.ghostManager?.bestLapTime ? `${this.ghostManager.bestLapTime.toFixed(2)}s` : "--", accent: "green" },
+    ];
   }
 }

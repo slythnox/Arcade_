@@ -2,8 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { GameAction, HudMetric } from "../../core/types/game";
 
 interface AnimatedTile {
   id: number;
@@ -130,6 +129,7 @@ export class TwentyFortyEightGame implements GameInstance {
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
+    this.ctx.particles.clear();
     this.grid = Array.from({ length: this.size }, () => Array(this.size).fill(0));
     this.tiles = [];
     this.score = 0;
@@ -218,7 +218,8 @@ export class TwentyFortyEightGame implements GameInstance {
           if (mergedVal === 2048 && !this.isWon) {
             this.isWon = true;
             this.ctx.audio?.playVictory?.();
-            globalParticles.emitBurst(300, 350, 50, ["#FFE600", "#FF007F", "#00F0FF", "#FFFFFF"], 100, 320);
+            this.ctx.particles.emitBurst(300, 350, 50, ["#FFE600", "#FF007F", "#00F0FF", "#FFFFFF"], 100, 320);
+            this.ctx.session.endSession("won");
           }
         } else {
           newGrid[currR][currC] = val;
@@ -236,8 +237,8 @@ export class TwentyFortyEightGame implements GameInstance {
       if (scoreGained > 0) {
         this.ctx.audio?.playCoin?.();
         const style = TILE_STYLES[scoreGained] || { border: "#00F0FF" };
-        globalParticles.emitBurst(300, 360, 20, [style.border, "#FFD700", "#FFFFFF"], 60, 200);
-        globalParticles.emitText(`+${scoreGained}`, 300, 160, "#FFD700", 22);
+        this.ctx.particles.emitBurst(300, 360, 20, [style.border, "#FFD700", "#FFFFFF"], 60, 200);
+        this.ctx.particles.emitText(`+${scoreGained}`, 300, 160, "#FFD700", 22);
       }
 
       this.rebuildTiles();
@@ -273,12 +274,22 @@ export class TwentyFortyEightGame implements GameInstance {
       }
     }
     this.gameOver = true;
-    this.ctx.session.setStatus("game-over");
+    this.ctx.session.endSession("lost");
     this.ctx.audio?.playExplosion?.();
   }
 
+  private getMaxTile(): number {
+    let max = 0;
+    for (let r = 0; r < this.size; r++) {
+      for (let c = 0; c < this.size; c++) {
+        if (this.grid[r][c] > max) max = this.grid[r][c];
+      }
+    }
+    return max;
+  }
+
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
     this.animTime += dt;
 
     for (const t of this.tiles) {
@@ -289,20 +300,32 @@ export class TwentyFortyEightGame implements GameInstance {
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (!isPressed || this.gameOver || this.isPaused) return;
+    if (!isPressed || this.isPaused) return;
+    if (action === "RESTART") {
+      this.reset();
+      return;
+    }
+    if (this.gameOver || this.isWon) return;
 
     if (action === "MOVE_LEFT") this.move("LEFT");
     if (action === "MOVE_RIGHT") this.move("RIGHT");
     if (action === "MOVE_UP") this.move("UP");
     if (action === "MOVE_DOWN") this.move("DOWN");
-    if (action === "RESTART") this.reset();
   }
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
-  public getLevel(): number { return 1; }
+  public getLevel(): number {
+    return Math.max(1, Math.floor(Math.log2(Math.max(2, this.getMaxTile()))));
+  }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "PEAK", value: this.getMaxTile(), accent: "cyan" },
+      { label: "BEST", value: this.bestScore, accent: "yellow" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -492,7 +515,7 @@ export class TwentyFortyEightGame implements GameInstance {
     }
 
     // 5. Render Particle Sparks & Text Popups
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // 6. Sub-board Instructions
     pr.drawText("Join the matching colors to reach the 2048 tile!", offX, offY + boardWidth + 34, {

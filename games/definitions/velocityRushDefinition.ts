@@ -2,43 +2,42 @@ import type { GameDefinition } from '../types';
 export const velocityRushDefinition: GameDefinition = {
   id: "velocityRush",
   slug: "velocity-rush",
-  name: "Velocity Rush",
+  name: "Chromatic Shift",
   platform: "nes",
   genre: "platformer",
   era: "1990s",
   year: 1991,
-  tags: ["Platformer", "Momentum", "Speedrun", "Physics", "NES"],
-  tagline: "High-speed momentum-based platforming through looping obstacle courses.",
+  tags: ["RGB", "Optics", "Phasing", "Platformer", "NES"],
+  tagline: "Toggle Red, Green, and Blue spotlights so matching walls vanish while contrasting footholds hold.",
   description:
-    "A 1990s momentum platformer. Build exponential running speed, maintain forward velocity across undulating terrain, and execute high-speed spin jumps past hazard barriers.",
+    "Optical RGB puzzle-platformer where toggling active ambient illumination causes color-matched walls and lasers to vanish from sight and collision.",
   difficulty: "medium",
   players: "single",
   category: "arcade",
   subcategory: "platformer",
-  estimatedPlayTime: "5-15 min",
-  thumbnail: { src: "/games/velocityRush/thumb.png", alt: "Velocity Rush" },
+  supportsDailySeed: true,
+  estimatedPlayTime: "5-10 min",
+  thumbnail: { src: "/games/velocityRush/thumb.png", alt: "Chromatic Shift" },
   controls: {
     keyboard: [
-      { key: "LEFT / A", description: "Accelerate Left" },
-      { key: "RIGHT / D", description: "Accelerate Right" },
-      { key: "SPACE / UP / W", description: "Momentum Jump" },
-      { key: "DOWN / S", description: "Crouch / Spin Roll" },
-      { key: "R", description: "Restart Level" },
+      { key: "LEFT / RIGHT / A / D", description: "Run Horizontally" },
+      { key: "SPACE / UP / W", description: "Jump" },
+      { key: "X / Q / ENTER", description: "Cycle Red / Green / Blue Spotlight" },
+      { key: "R", description: "Restart Chamber" },
     ],
-    touch: "Use left directional dial to steer and build speed, tap right A button to jump.",
-    gamepad: "Left stick to run, A button to jump, B button to roll."
+    touch: "Tap left/right to move, A to jump, B or screen click to shift R/G/B light.",
+    gamepad: "Left stick to run, A button to jump, B button to shift light channel."
   },
   seo: {
-    title: "Velocity Rush — Momentum Platformer",
-    description: "Experience 1990s high-velocity platforming physics with momentum conservation and slope acceleration.",
-    keywords: ["velocity rush", "sonic platformer", "momentum physics", "retro speedrun", "canvas platformer"]
+    title: "Chromatic Shift — RGB Figure-Ground Platformer",
+    description: "Puzzle platformer where objects matching the active RGB spotlight phase out of physics and sight.",
+    keywords: ["chromatic shift", "color platformer", "rgb optics", "canvas platformer"]
   },
   math: {
-    title: "Momentum & Slope Acceleration Kinematics",
-    summary: "v_{t+1} = v_t + (a_{\\text{input}} + g \\sin\\theta - \\mu v_t) \\Delta t.",
+    title: "Bitwise Color Channel Masking",
+    summary: "\\text{solid}(o) \\iff \\text{color}(o) \\neq \\text{light}_{\\text{active}}.",
     concepts: [
-      { name: "Slope Projection", description: "Gravity decomposition accelerating the character along inclined tangent vectors." },
-      { name: "Variable Jump Curve", description: "Early jump release dampens upward velocity by 50% for fine-grained air control." }
+      { name: "Figure-Ground Phasing", description: "Active illumination erases matching barriers while preserving contrasting footholds." },
     ]
   },
   createGame: async () => {

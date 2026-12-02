@@ -11,12 +11,18 @@ export interface CRTOverlayProps {
 
 export const CRTOverlay: React.FC<CRTOverlayProps> = ({
   children,
+  enabled = true,
+  scanlines = false,
+  flicker = false,
   style = {},
   className = "",
 }) => {
+  const showScanlines = enabled && scanlines;
+
   return (
     <div
       className={className}
+      data-crt-enabled={showScanlines ? "true" : "false"}
       style={{
         position: "relative",
         overflow: "hidden",
@@ -35,8 +41,25 @@ export const CRTOverlay: React.FC<CRTOverlayProps> = ({
         ...style,
       }}
     >
-      {/* 100% Clean Crisp Canvas with No Scanline Pollution */}
       {children}
+      {showScanlines && (
+        <div
+          aria-hidden="true"
+          data-testid="crt-scanlines"
+          style={{
+            position: "absolute",
+            inset: 0,
+            pointerEvents: "none",
+            zIndex: 5,
+            backgroundImage:
+              "repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0) 0px, rgba(0, 0, 0, 0) 2px, rgba(0, 0, 0, 0.28) 2px, rgba(0, 0, 0, 0.28) 4px)",
+            boxShadow: flicker
+              ? "inset 0 0 36px rgba(0, 0, 0, 0.55), inset 0 0 8px rgba(77, 232, 232, 0.08)"
+              : "inset 0 0 28px rgba(0, 0, 0, 0.45)",
+            opacity: flicker ? 0.96 : 1,
+          }}
+        />
+      )}
     </div>
   );
 };

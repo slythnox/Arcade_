@@ -1,6 +1,10 @@
 /** ARCADE_ v1.2.2 */
 import type { GameContext } from "../../engine/GameContext";
 import { RandomSource } from "../../core/math/random";
+import { ParticleSystem } from "../../engine/particles/ParticleSystem";
+import { Camera2D } from "../../engine/rendering/Camera2D";
+import { TimerManager } from "../../engine/time/TimerManager";
+import { TweenManager } from "../../engine/time/TweenManager";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import { vi } from "vitest";
 
@@ -37,6 +41,12 @@ export function createMockRenderer(): Renderer {
     drawRect: vi.fn(),
     drawCircle: vi.fn(),
     drawLine: vi.fn(),
+    drawPolygon: vi.fn(),
+    drawRoundedRect: vi.fn(),
+    drawArc: vi.fn(),
+    setAlpha: vi.fn(),
+    drawSprite: vi.fn(),
+    createOffscreenSurface: vi.fn(() => null),
     drawText: vi.fn(),
     drawGrid: vi.fn(),
     save: vi.fn(),
@@ -87,21 +97,55 @@ export function createMockContext(seed = 1337): GameContext {
     }
   );
 
+  const random = new RandomSource(seed);
+
+  const sessionMock = {
+    status: "running" as string,
+    outcome: "none" as string,
+    setStatus: vi.fn((status: string) => {
+      sessionMock.status = status;
+      if (status === "game-over" && sessionMock.outcome === "none") {
+        sessionMock.outcome = "lost";
+      }
+    }),
+    endSession: vi.fn((outcome: string = "ended") => {
+      sessionMock.outcome = outcome;
+      sessionMock.status = "game-over";
+    }),
+    recordInput: vi.fn(),
+    setScore: vi.fn(),
+    setLevel: vi.fn(),
+    setLines: vi.fn(),
+    setLives: vi.fn(),
+  };
+
   return {
-    session: {
-      setStatus: vi.fn(),
-      recordInput: vi.fn(),
-      setScore: vi.fn(),
-      setLevel: vi.fn(),
-      setLines: vi.fn(),
-      setLives: vi.fn(),
-    } as any,
+    session: sessionMock as any,
     input: {
       isPressed: vi.fn(() => false),
+      isActionActive: vi.fn(() => false),
+      wasJustPressed: vi.fn(() => false),
+      wasJustReleased: vi.fn(() => false),
+      isActionHeldWithRepeat: vi.fn(() => false),
+      advanceHoldTimers: vi.fn(),
+      endFrame: vi.fn(),
+      getPointer: vi.fn(() => ({
+        x: 0,
+        y: 0,
+        isDown: false,
+        justPressed: false,
+        justReleased: false,
+        button: 0,
+        isInside: false,
+      })),
       addListener: vi.fn(() => () => {}),
     } as any,
     renderer: createMockRenderer() as any,
     audio: audioHandler as any,
-    random: new RandomSource(seed),
+    random,
+    particles: new ParticleSystem(random),
+    camera: new Camera2D(800, 600, random),
+    timers: new TimerManager(),
+    tweens: new TweenManager(),
   };
 }

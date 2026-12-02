@@ -15,6 +15,8 @@ export const bulletGardenDefinition: GameDefinition = {
   players: "single",
   category: "arcade",
   subcategory: "shooter",
+  controlScheme: "dpad-action",
+  supportsDailySeed: true,
   estimatedPlayTime: "3-8 min",
   thumbnail: {
     src: "/assets/thumbnails/bullet-garden.png",

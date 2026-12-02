@@ -11,6 +11,8 @@ import type {
   GameAction,
   GameCategory,
   GameSubcategory,
+  HudMetric,
+  ControlScheme,
 } from "../core/types/game";
 import type { GameContext } from "../engine/GameContext";
 import type { Renderer } from "../engine/rendering/Renderer";
@@ -32,6 +34,7 @@ export interface GameInstance {
   getLevel(): number;
   getLines?(): number;
   getLives?(): number;
+  getTelemetry?(): HudMetric[];
 }
 
 export type GameFactory = () => Promise<GameInstance>;
@@ -56,6 +59,8 @@ export interface GameDefinition {
   category: GameCategory;
   subcategory: GameSubcategory;
   estimatedPlayTime: string;
+  controlScheme?: ControlScheme;
+  supportsDailySeed?: boolean;
   thumbnail: GameAsset;
   controls: GameControls;
   seo: GameSEO;

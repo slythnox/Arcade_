@@ -11,7 +11,8 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  workers: process.env.CI ? 1 : undefined,
+  // Next 16 Turbopack dev server hits transient JSON chunk races under parallel cold compilation; run sequentially
+  workers: 1,
   reporter: "list",
 
   use: {

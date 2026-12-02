@@ -3,7 +3,6 @@ import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
 import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
 
 type GateType = "INPUT" | "OUTPUT" | "AND" | "OR" | "NOT" | "XOR" | "NAND";
 
@@ -107,15 +106,17 @@ const LEVELS: Record<number, LevelConfig> = {
   },
   8: {
     name: "LEVEL 8: 3-INPUT MAJORITY VOTER",
-    hint: "Output goes HIGH when at least 2 inputs agree.",
+    hint: "Output goes HIGH when at least 2 of 3 inputs are HIGH.",
     nodes: [
-      { id: 0, type: "INPUT", inputs: [], x: 90, y: 160, state: false, label: "IN A" },
-      { id: 1, type: "INPUT", inputs: [], x: 90, y: 280, state: false, label: "IN B" },
-      { id: 2, type: "INPUT", inputs: [], x: 90, y: 400, state: false, label: "IN C" },
-      { id: 3, type: "AND", inputs: [0, 1], x: 240, y: 200, state: false },
-      { id: 4, type: "AND", inputs: [1, 2], x: 240, y: 340, state: false },
-      { id: 5, type: "OR", inputs: [3, 4], x: 380, y: 270, state: false },
-      { id: 6, type: "OUTPUT", inputs: [5], x: 510, y: 270, state: false, targetState: true, label: "TARGET: 1" },
+      { id: 0, type: "INPUT", inputs: [], x: 85, y: 150, state: false, label: "IN A" },
+      { id: 1, type: "INPUT", inputs: [], x: 85, y: 270, state: false, label: "IN B" },
+      { id: 2, type: "INPUT", inputs: [], x: 85, y: 390, state: false, label: "IN C" },
+      { id: 3, type: "AND", inputs: [0, 1], x: 215, y: 175, state: false },
+      { id: 4, type: "AND", inputs: [1, 2], x: 215, y: 270, state: false },
+      { id: 5, type: "AND", inputs: [0, 2], x: 215, y: 365, state: false },
+      { id: 6, type: "OR", inputs: [3, 4], x: 335, y: 220, state: false },
+      { id: 7, type: "OR", inputs: [6, 5], x: 435, y: 285, state: false },
+      { id: 8, type: "OUTPUT", inputs: [7], x: 530, y: 285, state: false, targetState: true, label: "TARGET: 1" },
     ],
   },
   9: {
@@ -134,9 +135,9 @@ const LEVELS: Record<number, LevelConfig> = {
     name: "LEVEL 10: 2-TO-1 MULTIPLEXER (MUX)",
     hint: "SEL chooses which input (D0 or D1) routes to the output.",
     nodes: [
-      { id: 0, type: "INPUT", inputs: [], x: 80, y: 150, state: true, label: "DATA 0" },
+      { id: 0, type: "INPUT", inputs: [], x: 80, y: 150, state: false, label: "DATA 0" },
       { id: 1, type: "INPUT", inputs: [], x: 80, y: 260, state: false, label: "SELECT" },
-      { id: 2, type: "INPUT", inputs: [], x: 80, y: 370, state: false, label: "DATA 1" },
+      { id: 2, type: "INPUT", inputs: [], x: 80, y: 370, state: true, label: "DATA 1" },
       { id: 3, type: "NOT", inputs: [1], x: 210, y: 200, state: true },
       { id: 4, type: "AND", inputs: [0, 3], x: 330, y: 170, state: false },
       { id: 5, type: "AND", inputs: [2, 1], x: 330, y: 330, state: false },
@@ -156,57 +157,22 @@ export class LogicGatesGame implements GameInstance {
   private score: number = 0;
   private winTimer: number = 0;
   private levelCleared: boolean = false;
+  private isWon: boolean = false;
+  private isPaused: boolean = false;
   private animTime: number = 0;
-
-  private boundPointerDown?: (e: MouseEvent | PointerEvent) => void;
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
     this.reset();
-    this.attachPointerControls();
-  }
-
-  private attachPointerControls(): void {
-    this.boundPointerDown = (e: MouseEvent | PointerEvent) => {
-      if (this.levelCleared) return;
-
-      const target = e.target as HTMLElement;
-      if (target && target.tagName === "CANVAS") {
-        const rect = target.getBoundingClientRect();
-        const scaleX = 600 / rect.width;
-        const scaleY = 700 / rect.height;
-        const clickX = (e.clientX - rect.left) * scaleX;
-        const clickY = (e.clientY - rect.top) * scaleY;
-
-        // Check if clicking directly on any INPUT Switch
-        for (let i = 0; i < this.inputNodes.length; i++) {
-          const inNode = this.inputNodes[i];
-          const hitW = 74;
-          const hitH = 50;
-
-          if (
-            clickX >= inNode.x - hitW / 2 &&
-            clickX <= inNode.x + hitW / 2 &&
-            clickY >= inNode.y - hitH / 2 &&
-            clickY <= inNode.y + hitH / 2
-          ) {
-            this.selectedInputIndex = i;
-            this.toggleInput(inNode);
-            return;
-          }
-        }
-      }
-    };
-
-    if (typeof window !== "undefined") {
-      window.addEventListener("pointerdown", this.boundPointerDown);
-    }
   }
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
     this.currentLevel = 1;
     this.score = 0;
+    this.isWon = false;
+    this.isPaused = false;
+    this.ctx.particles.clear();
     this.loadLevel(this.currentLevel);
   }
 
@@ -221,7 +187,7 @@ export class LogicGatesGame implements GameInstance {
     this.inputNodes = this.nodes.filter((n) => n.type === "INPUT");
     this.evaluateCircuit();
 
-    globalParticles.emitText(`LEVEL ${lvl}: ${cfg.name}`, 300, 320, "#38BDF8", 20);
+    this.ctx.particles.emitText(`LEVEL ${lvl}: ${cfg.name}`, 300, 320, "#38BDF8", 20);
   }
 
   private toggleInput(node: Node): void {
@@ -230,7 +196,7 @@ export class LogicGatesGame implements GameInstance {
     if (mainNode) mainNode.state = node.state;
 
     this.ctx.audio?.playRotate?.();
-    globalParticles.emitBurst(node.x, node.y, 12, [node.state ? "#34D399" : "#64748B", "#FFFFFF"], 40, 150);
+    this.ctx.particles.emitBurst(node.x, node.y, 12, [node.state ? "#34D399" : "#64748B", "#FFFFFF"], 40, 150);
     this.evaluateCircuit();
   }
 
@@ -274,16 +240,36 @@ export class LogicGatesGame implements GameInstance {
       this.winTimer = 1.0;
       this.score += 500 * this.currentLevel;
       this.ctx.audio?.playVictory?.();
-      globalParticles.emitBurst(300, 350, 45, ["#34D399", "#38BDF8", "#FBBF24", "#FFFFFF"], 80, 260);
-      globalParticles.emitText("LOGIC SOLVED! +500", 300, 140, "#34D399", 22);
+      this.ctx.particles.emitBurst(300, 350, 45, ["#34D399", "#38BDF8", "#FBBF24", "#FFFFFF"], 80, 260);
+      this.ctx.particles.emitText("LOGIC SOLVED!", 300, 140, "#34D399", 22);
     }
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
+    if (this.isPaused) return;
     this.animTime += dt;
 
-    if (this.levelCleared) {
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed && !this.levelCleared && !this.isWon) {
+      const hitW = 74;
+      const hitH = 50;
+      for (let i = 0; i < this.inputNodes.length; i++) {
+        const inNode = this.inputNodes[i];
+        if (
+          ptr.x >= inNode.x - hitW / 2 &&
+          ptr.x <= inNode.x + hitW / 2 &&
+          ptr.y >= inNode.y - hitH / 2 &&
+          ptr.y <= inNode.y + hitH / 2
+        ) {
+          this.selectedInputIndex = i;
+          this.toggleInput(inNode);
+          break;
+        }
+      }
+    }
+
+    if (this.levelCleared && !this.isWon) {
       this.winTimer -= dt;
       if (this.winTimer <= 0) {
         if (this.currentLevel < this.maxLevel) {
@@ -291,8 +277,8 @@ export class LogicGatesGame implements GameInstance {
           this.loadLevel(this.currentLevel);
         } else {
           this.score += 5000;
-          this.currentLevel = 1;
-          this.loadLevel(1);
+          this.isWon = true;
+          this.ctx.session.endSession("won");
         }
       }
     }
@@ -516,7 +502,7 @@ export class LogicGatesGame implements GameInstance {
     }
 
     // 5. Particles
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // 6. Bottom Interactive Help & Controls Bar
     pr.drawRect(16, h - 90, w - 32, 76, "rgba(15, 23, 42, 0.95)", true);
@@ -540,13 +526,13 @@ export class LogicGatesGame implements GameInstance {
     if (this.levelCleared) {
       pr.drawRect(0, h / 2 - 50, w, 100, "rgba(8, 14, 28, 0.96)", true);
       pr.drawRect(0, h / 2 - 50, w, 100, "#34D399", false);
-      pr.drawText("CIRCUIT LOGIC VERIFIED!", w / 2, h / 2 - 12, {
+      pr.drawText(this.isWon ? "ALL LOGIC SCHEMATICS VERIFIED!" : "CIRCUIT LOGIC VERIFIED!", w / 2, h / 2 - 12, {
         size: 22,
         color: "#34D399",
         align: "center",
         font: "system-ui, -apple-system, sans-serif",
       });
-      pr.drawText("SYNCHRONIZING NEXT SCHEMATIC...", w / 2, h / 2 + 18, {
+      pr.drawText(this.isWon ? "PRESS [R] TO PLAY AGAIN" : "SYNCHRONIZING NEXT SCHEMATIC...", w / 2, h / 2 + 18, {
         size: 13,
         color: "#FFFFFF",
         align: "center",
@@ -556,7 +542,12 @@ export class LogicGatesGame implements GameInstance {
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (!isPressed || this.levelCleared) return;
+    if (!isPressed || this.isPaused) return;
+    if (action === "RESTART") {
+      this.reset();
+      return;
+    }
+    if (this.levelCleared || this.isWon) return;
 
     if (action === "MOVE_UP") {
       this.selectedInputIndex =
@@ -570,18 +561,20 @@ export class LogicGatesGame implements GameInstance {
       if (selected) {
         this.toggleInput(selected);
       }
-    } else if (action === "RESTART") {
-      this.reset();
     }
   }
 
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.currentLevel; }
-  public pause(): void {}
-  public resume(): void {}
+  public getTelemetry() {
+    return [
+      { label: "LEVEL", value: `${this.currentLevel}/${this.maxLevel}`, accent: "cyan" as const },
+      { label: "INPUTS", value: this.inputNodes.map((n) => (n.state ? "1" : "0")).join("") },
+    ];
+  }
+  public pause(): void { this.isPaused = true; }
+  public resume(): void { this.isPaused = false; }
   public destroy(): void {
-    if (this.boundPointerDown && typeof window !== "undefined") {
-      window.removeEventListener("pointerdown", this.boundPointerDown);
-    }
+    this.ctx.particles.clear();
   }
 }

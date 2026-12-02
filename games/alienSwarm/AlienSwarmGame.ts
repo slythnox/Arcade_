@@ -2,8 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import { drawSpaceshipSprite } from "../../engine/rendering/spaceshipSprite";
 
 interface Swooper {
@@ -44,7 +43,6 @@ export class AlienSwarmGame implements GameInstance {
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
-    this.initStars();
     this.reset();
   }
 
@@ -53,18 +51,22 @@ export class AlienSwarmGame implements GameInstance {
     const colors = ["#FFFFFF", "#93C5FD", "#FDE047", "#C084FC", "#67E8F9"];
     for (let i = 0; i < 70; i++) {
       this.stars.push({
-        x: Math.random() * 600,
-        y: Math.random() * 700,
-        speed: 40 + Math.random() * 90,
-        size: Math.random() > 0.8 ? 2 : 1,
-        color: colors[Math.floor(Math.random() * colors.length)],
+        x: this.ctx.random.next() * 600,
+        y: this.ctx.random.next() * 700,
+        speed: 40 + this.ctx.random.next() * 90,
+        size: this.ctx.random.next() > 0.8 ? 2 : 1,
+        color: colors[Math.floor(this.ctx.random.next() * colors.length)],
       });
     }
   }
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
+    this.ctx.particles.clear();
+    this.initStars();
     this.playerX = 300;
+    this.movingLeft = false;
+    this.movingRight = false;
     this.bullets = [];
     this.score = 0;
     this.level = 1;
@@ -99,13 +101,13 @@ export class AlienSwarmGame implements GameInstance {
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
 
     for (const star of this.stars) {
       star.y += star.speed * dt;
       if (star.y > 700) {
         star.y = 0;
-        star.x = Math.random() * 600;
+        star.x = this.ctx.random.next() * 600;
       }
     }
 
@@ -173,10 +175,10 @@ export class AlienSwarmGame implements GameInstance {
         a.alive = false;
         this.lives--;
         this.ctx.audio?.playExplosion?.();
-        globalParticles.emitBurst(this.playerX, 620, 24, ["#EF4444", "#F59E0B", "#FFFFFF"], 90, 300);
+        this.ctx.particles.emitBurst(this.playerX, 620, 24, ["#EF4444", "#F59E0B", "#FFFFFF"], 90, 300);
         if (this.lives <= 0) {
           this.gameOver = true;
-          this.ctx.session.setStatus("game-over");
+          this.ctx.session.endSession("lost");
         }
       }
     }
@@ -201,8 +203,8 @@ export class AlienSwarmGame implements GameInstance {
             const pts = (a.state === "dive" ? 300 : 150) * (3 - a.tier) * this.level;
             this.score += pts;
             this.ctx.audio?.playExplosion?.();
-            globalParticles.emitBurst(a.x, a.y, 16, ["#00F0FF", "#ffd84d", "#FF3366"], 70, 250);
-            globalParticles.emitText(`+${pts}`, a.x, a.y, "#ffd84d", 14);
+            this.ctx.particles.emitBurst(a.x, a.y, 16, ["#00F0FF", "#ffd84d", "#FF3366"], 70, 250);
+            this.ctx.particles.emitText(`+${pts}`, a.x, a.y, "#ffd84d", 14);
             break;
           }
         }
@@ -211,10 +213,10 @@ export class AlienSwarmGame implements GameInstance {
           this.bullets.splice(i, 1);
           this.lives--;
           this.ctx.audio?.playExplosion?.();
-          globalParticles.emitBurst(this.playerX, 620, 20, ["#EF4444", "#F59E0B", "#FFFFFF"], 80, 260);
+          this.ctx.particles.emitBurst(this.playerX, 620, 20, ["#EF4444", "#F59E0B", "#FFFFFF"], 80, 260);
           if (this.lives <= 0) {
             this.gameOver = true;
-            this.ctx.session.setStatus("game-over");
+            this.ctx.session.endSession("lost");
           }
         }
       }
@@ -242,12 +244,22 @@ export class AlienSwarmGame implements GameInstance {
     if (action === "RESTART" && isPressed) this.reset();
   }
 
-  public pause(): void { this.isPaused = true; }
+  public pause(): void {
+    this.isPaused = true;
+    this.movingLeft = false;
+    this.movingRight = false;
+  }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
   public getLives(): number { return this.lives; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "WAVE", value: this.level, accent: "cyan" },
+      { label: "SWARM", value: this.aliens.filter((a) => a.alive).length, accent: "yellow" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -306,7 +318,7 @@ export class AlienSwarmGame implements GameInstance {
     drawSpaceshipSprite(pr, this.playerX, 620, 42, 0, "#00F0FF");
 
     // 6. Render Particles & Floating Text
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // 7. Top HUD
     pr.drawRect(12, 12, w - 24, 28, "rgba(8, 14, 28, 0.8)", true);

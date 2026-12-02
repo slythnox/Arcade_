@@ -2,9 +2,8 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import type { GridCoord } from "../../core/types/geometry";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
 
 export class SlidingPuzzleGame implements GameInstance {
   private ctx!: GameContext;
@@ -26,11 +25,13 @@ export class SlidingPuzzleGame implements GameInstance {
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
+    this.ctx.particles.clear();
     this.inMenu = true;
   }
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
+    this.ctx.particles.clear();
     if (this.inMenu) return;
 
     this.size = this.gridSizes[this.selectedSizeIdx];
@@ -107,14 +108,49 @@ export class SlidingPuzzleGame implements GameInstance {
       this.bestMoves[this.size] = this.moves;
     }
     this.score = Math.max(500, 3000 - this.moves * 25);
-    this.ctx.session.setStatus("ready");
+    this.ctx.session.endSession("won");
     this.ctx.audio.playVictory();
     
-    globalParticles.emitBurst(300, 350, 40, ["#FFB703", "#00FF66", "#00F0FF", "#FF3366"], 100, 300);
+    this.ctx.particles.emitBurst(300, 350, 40, ["#FFB703", "#00FF66", "#00F0FF", "#FF3366"], 100, 300);
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
+    if (this.isPaused) return;
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed && ptr.isInside) {
+      if (this.inMenu) {
+        for (let i = 0; i < this.gridSizes.length; i++) {
+          const x = 300 - 120 + i * 120;
+          const y = 380;
+          if (ptr.x >= x - 40 && ptr.x <= x + 40 && ptr.y >= y - 40 && ptr.y <= y + 40) {
+            this.selectedSizeIdx = i;
+            this.inMenu = false;
+            this.reset();
+            this.ctx.audio.playPowerUp();
+            break;
+          }
+        }
+        if (this.inMenu && ptr.y >= 500 && ptr.y <= 580) {
+          this.inMenu = false;
+          this.reset();
+          this.ctx.audio.playPowerUp();
+        }
+      } else if (!this.isWon) {
+        const availableWidth = 480;
+        const cellSize = availableWidth / this.size;
+        const offX = Math.floor((600 - availableWidth) / 2);
+        const offY = Math.floor((700 - availableWidth) / 2) + 20;
+        const col = Math.floor((ptr.x - offX) / cellSize);
+        const row = Math.floor((ptr.y - offY) / cellSize);
+        if (col >= 0 && col < this.size && row >= 0 && row < this.size) {
+          this.cursor = { col, row };
+          this.trySlide(this.cursor);
+        }
+      }
+    }
+
     if (this.animating) {
       this.animating.progress += dt * 8;
       if (this.animating.progress >= 1) {
@@ -179,9 +215,17 @@ export class SlidingPuzzleGame implements GameInstance {
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.size; }
+  public getTelemetry(): HudMetric[] {
+    const best = this.bestMoves[this.size];
+    return [
+      { label: "GRID", value: `${this.size}x${this.size}`, accent: "cyan" },
+      { label: "MOVES", value: this.moves, accent: "yellow" },
+      { label: "BEST", value: best === Infinity ? "--" : best, accent: "green" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -264,7 +308,7 @@ export class SlidingPuzzleGame implements GameInstance {
       pr.drawRect(offX + this.cursor.col * cellSize + 2, offY + this.cursor.row * cellSize + 2, cellSize - 4, cellSize - 4, "#00F0FF", false);
     }
 
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     pr.drawText(`MOVES: ${this.moves}`, 30, 40, { size: 20, color: "#fff" });
     const best = this.bestMoves[this.size];

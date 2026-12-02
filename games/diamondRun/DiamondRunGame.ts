@@ -2,8 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import type { DiamondRunGameState, PlayerState, LevelData } from "./types";
 import { TileType } from "./types";
 import {
@@ -89,6 +88,9 @@ export class DiamondRunGame implements GameInstance {
   private cameraY: number = 0;
   private shakeTimer: number = 0;
   private bootTimer: number = 1.0;
+  private respawnTimer: number = 0;
+  private animTime: number = 0;
+  private prePauseState: DiamondRunGameState = "PLAYING";
 
   // Unlocked levels tracker
   private unlockedLevels: boolean[] = new Array(25).fill(false);
@@ -106,8 +108,17 @@ export class DiamondRunGame implements GameInstance {
     this.gemsCollected = 0;
     this.secretsFound = 0;
     this.bootTimer = 0.8;
+    this.respawnTimer = 0;
+    this.animTime = 0;
+    this.moveLeft = false;
+    this.moveRight = false;
+    this.climbUp = false;
+    this.climbDown = false;
+    this.jumpPressed = false;
     this.gameState = "BOOT";
-    this.loadLevel(this.currentLevelIdx);
+    this.currentLevelIdx = 0;
+    this.ctx.particles.clear();
+    this.loadLevel(0);
   }
 
   private loadLevel(idx: number): void {
@@ -165,12 +176,24 @@ export class DiamondRunGame implements GameInstance {
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
+    if (this.gameState === "PAUSED") return;
+    this.animTime += dt;
 
     if (this.bootTimer > 0) {
       this.bootTimer -= dt;
       if (this.bootTimer <= 0) {
         this.gameState = "MENU";
+      }
+      return;
+    }
+
+    this.handlePointerInput();
+
+    if (this.gameState === "DEAD") {
+      this.respawnTimer -= dt;
+      if (this.respawnTimer <= 0) {
+        this.triggerRespawn();
       }
       return;
     }
@@ -221,7 +244,7 @@ export class DiamondRunGame implements GameInstance {
       this.player.coyoteTimer = 0;
       this.player.jumpBufferTimer = 0;
       this.ctx.audio.playRotate();
-      globalParticles.emitBurst(this.player.x + PLAYER_WIDTH / 2, this.player.y + PLAYER_HEIGHT, 8, ["#ffffff", "#C8A46A"], 40, 120);
+      this.ctx.particles.emitBurst(this.player.x + PLAYER_WIDTH / 2, this.player.y + PLAYER_HEIGHT, 8, ["#ffffff", "#C8A46A"], 40, 120);
     }
 
     // Gravity
@@ -307,7 +330,7 @@ export class DiamondRunGame implements GameInstance {
     }
   }
 
-  private isTileSolid(tile: number, col: number, row: number): boolean {
+  private isTileSolid(tile: number, _col: number, _row: number): boolean {
     if (tile === TileType.SOLID || tile === TileType.BREAKABLE || tile === TileType.PUSHABLE) return true;
     if (tile === TileType.KEY_BRONZE_GATE && this.keys.bronze === 0) return true;
     if (tile === TileType.KEY_SILVER_GATE && this.keys.silver === 0) return true;
@@ -329,8 +352,8 @@ export class DiamondRunGame implements GameInstance {
         this.ctx.audio.playExplosion();
         this.shakeTimer = 0.3;
         this.gameState = "DEAD";
-        globalParticles.emitBurst(this.player.x + PLAYER_WIDTH / 2, this.player.y + PLAYER_HEIGHT / 2, 24, ["#FF3366", "#FFB703", "#ffffff"], 80, 260);
-        setTimeout(() => this.triggerRespawn(), 800);
+        this.respawnTimer = 0.8;
+        this.ctx.particles.emitBurst(this.player.x + PLAYER_WIDTH / 2, this.player.y + PLAYER_HEIGHT / 2, 24, ["#FF3366", "#FFB703", "#ffffff"], 80, 260);
         return;
       }
     }
@@ -341,8 +364,8 @@ export class DiamondRunGame implements GameInstance {
       this.diamondsCollected++;
       this.score += DIAMOND_SCORE;
       this.ctx.audio.playCoin();
-      globalParticles.emitBurst(centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE + 8, 12, ["#4DE8E8", "#ffffff"], 50, 160);
-      globalParticles.emitText(`+${DIAMOND_SCORE}`, centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE, "#4DE8E8", 12);
+      this.ctx.particles.emitBurst(centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE + 8, 12, ["#4DE8E8", "#ffffff"], 50, 160);
+      this.ctx.particles.emitText(`+${DIAMOND_SCORE}`, centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE, "#4DE8E8", 12);
     }
 
     // Rare Gem
@@ -351,8 +374,8 @@ export class DiamondRunGame implements GameInstance {
       this.gemsCollected++;
       this.score += GEM_RARE_SCORE;
       this.ctx.audio.playPowerUp();
-      globalParticles.emitBurst(centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE + 8, 18, ["#FFB703", "#ffffff"], 70, 200);
-      globalParticles.emitText(`+${GEM_RARE_SCORE}`, centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE, "#FFB703", 14);
+      this.ctx.particles.emitBurst(centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE + 8, 18, ["#FFB703", "#ffffff"], 70, 200);
+      this.ctx.particles.emitText(`+${GEM_RARE_SCORE}`, centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE, "#FFB703", 14);
     }
 
     // Secret Gem
@@ -361,8 +384,8 @@ export class DiamondRunGame implements GameInstance {
       this.secretsFound++;
       this.score += GEM_SECRET_SCORE;
       this.ctx.audio.playVictory();
-      globalParticles.emitBurst(centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE + 8, 24, ["#A879FF", "#ffffff"], 90, 240);
-      globalParticles.emitText(`SECRET! +${GEM_SECRET_SCORE}`, centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE, "#A879FF", 16);
+      this.ctx.particles.emitBurst(centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE + 8, 24, ["#A879FF", "#ffffff"], 90, 240);
+      this.ctx.particles.emitText(`SECRET! +${GEM_SECRET_SCORE}`, centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE, "#A879FF", 16);
     }
 
     // Keys
@@ -370,19 +393,19 @@ export class DiamondRunGame implements GameInstance {
       this.grid[centerRow][centerCol] = TileType.EMPTY;
       this.keys.bronze++;
       this.ctx.audio.playPowerUp();
-      globalParticles.emitText("BRONZE KEY!", centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE, "#FFD84D", 14);
+      this.ctx.particles.emitText("BRONZE KEY!", centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE, "#FFD84D", 14);
     }
     if (tile === TileType.KEY_SILVER) {
       this.grid[centerRow][centerCol] = TileType.EMPTY;
       this.keys.silver++;
       this.ctx.audio.playPowerUp();
-      globalParticles.emitText("SILVER KEY!", centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE, "#E0F2FE", 14);
+      this.ctx.particles.emitText("SILVER KEY!", centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE, "#E0F2FE", 14);
     }
     if (tile === TileType.KEY_GOLD) {
       this.grid[centerRow][centerCol] = TileType.EMPTY;
       this.keys.gold++;
       this.ctx.audio.playPowerUp();
-      globalParticles.emitText("GOLD KEY!", centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE, "#FFD84D", 14);
+      this.ctx.particles.emitText("GOLD KEY!", centerCol * TILE_SIZE + 8, centerRow * TILE_SIZE, "#FFD84D", 14);
     }
 
     // Key Gates Unlock
@@ -399,13 +422,15 @@ export class DiamondRunGame implements GameInstance {
 
     // Exit Reached
     if (tile === TileType.EXIT) {
-      this.gameState = "LEVEL_COMPLETE";
-      this.ctx.session.setStatus("ready");
+      this.score += 500;
       this.ctx.audio.playVictory();
 
-      // Unlock next level
       if (this.currentLevelIdx + 1 < LEVELS.length) {
         this.unlockedLevels[this.currentLevelIdx + 1] = true;
+        this.gameState = "LEVEL_COMPLETE";
+      } else {
+        this.gameState = "GAME_COMPLETE";
+        this.ctx.session.endSession("won");
       }
     }
   }
@@ -498,121 +523,108 @@ export class DiamondRunGame implements GameInstance {
     }
   }
 
-  public pause(): void { this.gameState = "PAUSED"; }
-  public resume(): void { this.gameState = "PLAYING"; }
-  public destroy(): void {}
+  public pause(): void {
+    if (this.gameState !== "PAUSED") {
+      this.prePauseState = this.gameState;
+      this.gameState = "PAUSED";
+    }
+    this.moveLeft = false;
+    this.moveRight = false;
+    this.climbUp = false;
+    this.climbDown = false;
+    this.jumpPressed = false;
+  }
+  public resume(): void {
+    if (this.gameState === "PAUSED") {
+      this.gameState = this.prePauseState;
+    }
+  }
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.currentLevelIdx + 1; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "LEVEL", value: `${this.currentLevelIdx + 1}/${LEVELS.length}`, accent: "cyan" },
+      { label: "DIAMONDS", value: `${this.diamondsCollected}/${this.currentLevel?.diamondsTotal ?? 0}` },
+    ];
+  }
 
-  private canvasAttached: boolean = false;
+  private handlePointerInput(): void {
+    const ptr = this.ctx.input.getPointer();
+    if (!ptr.isInside) return;
 
-  private attachCanvasListeners(renderer: Renderer): void {
-    if (this.canvasAttached) return;
-    const canvas = (renderer as any).getContext?.()?.canvas as HTMLCanvasElement | undefined;
-    if (!canvas) return;
-    this.canvasAttached = true;
+    const canvasW = this.ctx.renderer.getWidth();
+    const canvasH = this.ctx.renderer.getHeight();
+    const scale = Math.min(canvasW / LOGICAL_WIDTH, canvasH / LOGICAL_HEIGHT);
+    const stageOffsetX = Math.floor((canvasW - LOGICAL_WIDTH * scale) / 2);
+    const stageOffsetY = Math.floor((canvasH - LOGICAL_HEIGHT * scale) / 2);
 
-    const handlePointer = (e: MouseEvent | TouchEvent, isClick: boolean) => {
-      let clientX = 0;
-      let clientY = 0;
+    const lx = (ptr.x - stageOffsetX) / scale;
+    const ly = (ptr.y - stageOffsetY) / scale;
+    const isClick = ptr.justPressed;
 
-      if ("touches" in e && e.touches.length > 0) {
-        clientX = e.touches[0].clientX;
-        clientY = e.touches[0].clientY;
-      } else if ("clientX" in e) {
-        clientX = (e as MouseEvent).clientX;
-        clientY = (e as MouseEvent).clientY;
-      } else {
-        return;
+    if (this.gameState === "MENU" && isClick) {
+      this.gameState = "WORLD_SELECT";
+      this.ctx.audio.playMove();
+      return;
+    }
+
+    if (this.gameState === "WORLD_SELECT") {
+      for (let idx = 0; idx < 5; idx++) {
+        const y = 42 + idx * 22;
+        if (lx >= 40 && lx <= 280 && ly >= y - 10 && ly <= y + 10) {
+          this.currentWorld = idx + 1;
+          if (isClick) {
+            this.currentLevelIdx = (this.currentWorld - 1) * 5;
+            this.gameState = "LEVEL_SELECT";
+            this.ctx.audio.playMove();
+          }
+        }
       }
+      return;
+    }
 
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-
-      const canvasW = renderer.getWidth();
-      const canvasH = renderer.getHeight();
-
-      const mouseX = ((clientX - rect.left) / rect.width) * canvasW;
-      const mouseY = ((clientY - rect.top) / rect.height) * canvasH;
-
-      const scale = Math.min(canvasW / LOGICAL_WIDTH, canvasH / LOGICAL_HEIGHT);
-      const stageOffsetX = Math.floor((canvasW - LOGICAL_WIDTH * scale) / 2);
-      const stageOffsetY = Math.floor((canvasH - LOGICAL_HEIGHT * scale) / 2);
-
-      const lx = (mouseX - stageOffsetX) / scale;
-      const ly = (mouseY - stageOffsetY) / scale;
-
-      if (this.gameState === "MENU" && isClick) {
-        this.gameState = "WORLD_SELECT";
-        this.ctx.audio.playMove();
-        return;
-      }
-
-      if (this.gameState === "WORLD_SELECT") {
-        for (let idx = 0; idx < 5; idx++) {
-          const y = 42 + idx * 22;
-          if (lx >= 40 && lx <= 280 && ly >= y - 10 && ly <= y + 10) {
-            this.currentWorld = idx + 1;
-            if (isClick) {
-              this.currentLevelIdx = (this.currentWorld - 1) * 5;
-              this.gameState = "LEVEL_SELECT";
+    if (this.gameState === "LEVEL_SELECT") {
+      const startIdx = (this.currentWorld - 1) * 5;
+      for (let i = 0; i < 5; i++) {
+        const lvlIdx = startIdx + i;
+        const y = 42 + i * 22;
+        if (lx >= 40 && lx <= 280 && ly >= y - 10 && ly <= y + 10) {
+          this.currentLevelIdx = lvlIdx;
+          if (isClick) {
+            if (this.unlockedLevels[lvlIdx]) {
+              this.loadLevel(lvlIdx);
+              this.gameState = "PLAYING";
+              this.ctx?.session?.setStatus("running");
               this.ctx.audio.playMove();
+            } else {
+              this.ctx.audio.playHit();
             }
           }
         }
-        return;
       }
+      return;
+    }
 
-      if (this.gameState === "LEVEL_SELECT") {
-        const startIdx = (this.currentWorld - 1) * 5;
-        for (let i = 0; i < 5; i++) {
-          const lvlIdx = startIdx + i;
-          const y = 42 + i * 22;
-          if (lx >= 40 && lx <= 280 && ly >= y - 10 && ly <= y + 10) {
-            this.currentLevelIdx = lvlIdx;
-            if (isClick) {
-              if (this.unlockedLevels[lvlIdx]) {
-                this.loadLevel(lvlIdx);
-                this.gameState = "PLAYING";
-                if (this.ctx?.session) {
-                  this.ctx.session.setStatus("running");
-                }
-                this.ctx.audio.playMove();
-              } else {
-                this.ctx.audio.playHit();
-              }
-            }
-          }
-        }
-        return;
+    if (this.gameState === "LEVEL_COMPLETE" && isClick) {
+      if (this.currentLevelIdx + 1 < LEVELS.length) {
+        this.loadLevel(this.currentLevelIdx + 1);
+        this.gameState = "PLAYING";
+        this.ctx?.session?.setStatus("running");
+      } else {
+        this.gameState = "GAME_COMPLETE";
+        this.ctx?.session?.endSession("won");
       }
+      this.ctx.audio.playMove();
+      return;
+    }
 
-      if (this.gameState === "LEVEL_COMPLETE" && isClick) {
-        if (this.currentLevelIdx + 1 < LEVELS.length) {
-          this.loadLevel(this.currentLevelIdx + 1);
-          this.gameState = "PLAYING";
-          if (this.ctx?.session) {
-            this.ctx.session.setStatus("running");
-          }
-        } else {
-          this.gameState = "GAME_COMPLETE";
-        }
-        this.ctx.audio.playMove();
-        return;
-      }
-
-      if (this.gameState === "GAME_COMPLETE" && isClick) {
-        this.reset();
-      }
-    };
-
-    canvas.addEventListener("pointerdown", (e) => handlePointer(e, true));
-    canvas.addEventListener("pointermove", (e) => handlePointer(e, false));
-    canvas.addEventListener("touchstart", (e) => handlePointer(e, true), { passive: true });
+    if (this.gameState === "GAME_COMPLETE" && isClick) {
+      this.reset();
+    }
   }
 
   public render(renderer: Renderer): void {
-    this.attachCanvasListeners(renderer);
 
     const canvasW = renderer.getWidth();
     const canvasH = renderer.getHeight();
@@ -732,9 +744,9 @@ export class DiamondRunGame implements GameInstance {
         if (tile === TileType.SOLID) {
           drawTempleWallTile(pr, tx, ty, TILE_SIZE, this.currentWorld);
         } else if (tile === TileType.DIAMOND) {
-          drawPurpleAmethystDiamond(pr, tx, ty, TILE_SIZE, (Date.now() + c * 100) / 200);
+          drawPurpleAmethystDiamond(pr, tx, ty, TILE_SIZE, (this.animTime * 1000 + c * 100) / 200);
         } else if (tile === TileType.GEM_RARE || tile === TileType.GEM_SECRET) {
-          drawPurpleAmethystDiamond(pr, tx, ty, TILE_SIZE, (Date.now() + c * 150) / 160);
+          drawPurpleAmethystDiamond(pr, tx, ty, TILE_SIZE, (this.animTime * 1000 + c * 150) / 160);
         } else if (tile === TileType.PUSHABLE || tile === TileType.BOULDER) {
           // Carved Inca/Mayan Stone Face Boulder (Rock Head)
           drawCarvedFaceBoulder(pr, tx, ty, TILE_SIZE, 0);
@@ -747,11 +759,11 @@ export class DiamondRunGame implements GameInstance {
         } else if (tile === TileType.ICE) {
           pr.drawPixelBlock(tx, ty, TILE_SIZE, "#48CAE4", "#E0F2FE", "#0077B6");
         } else if (tile === TileType.LAVA) {
-          const glow = Math.floor(Date.now() / 150) % 2 === 0 ? "#FF8800" : "#D90429";
+          const glow = Math.floor((this.animTime * 1000) / 150) % 2 === 0 ? "#FF8800" : "#D90429";
           pr.drawPixelBlock(tx, ty, TILE_SIZE, "#D90429", glow, "#780000");
         } else if (tile === TileType.WATER) {
           pr.drawRect(tx, ty, TILE_SIZE, TILE_SIZE, "rgba(0, 240, 255, 0.4)", true);
-          pr.drawRect(tx, ty + (Math.floor(Date.now() / 200 + c) % 4), TILE_SIZE, 2, "rgba(255,255,255,0.6)", true);
+          pr.drawRect(tx, ty + (Math.floor((this.animTime * 1000) / 200 + c) % 4), TILE_SIZE, 2, "rgba(255,255,255,0.6)", true);
         } else if (tile === TileType.SPIKE) {
           pr.drawPixelBlock(tx, ty + 8, TILE_SIZE, "#94A3B8", "#FFFFFF", "#334155");
         } else if (tile === TileType.KEY_BRONZE) {
@@ -768,7 +780,7 @@ export class DiamondRunGame implements GameInstance {
     const px = Math.floor(this.player.x + offsetX);
     const py = Math.floor(this.player.y + offsetY);
 
-    if (this.player.invulnerabilityTimer <= 0 || Math.floor(Date.now() / 100) % 2 === 0) {
+    if (this.player.invulnerabilityTimer <= 0 || Math.floor(this.animTime * 10) % 2 === 0) {
       drawDiamondRushExplorer(
         pr,
         px,
@@ -776,15 +788,15 @@ export class DiamondRunGame implements GameInstance {
         PLAYER_WIDTH,
         PLAYER_HEIGHT + 3,
         this.player.facing,
-        Date.now() / 100,
+        this.animTime * 10,
         Math.abs(this.player.vx) > 8,
         this.player.isClimbing,
         false
       );
     }
 
-    // Render Global Particle FX & Popups
-    globalParticles.render(pr);
+    // Render Particle FX & Popups
+    this.ctx.particles.render(pr);
 
     // Top HUD Status Bar
     pr.drawRect(0, 0, w, 24, "rgba(4, 6, 12, 0.85)", true);

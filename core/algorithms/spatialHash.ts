@@ -21,8 +21,11 @@ export class SpatialHash<T extends Positioned> {
   }
 
   private cellKey(cx: number, cy: number): number {
-    // Cantor pairing function for unique integer key from two integers
-    return ((cx + cy) * (cx + cy + 1)) / 2 + cy;
+    // Map signed integer grid coordinates bijectively onto N via ZigZag encoding before Cantor pairing
+    const zx = cx >= 0 ? cx * 2 : -cx * 2 - 1;
+    const zy = cy >= 0 ? cy * 2 : -cy * 2 - 1;
+    const sum = zx + zy;
+    return (sum * (sum + 1)) / 2 + zy;
   }
 
   private toCellCoords(x: number, y: number): [number, number] {
@@ -45,7 +48,13 @@ export class SpatialHash<T extends Positioned> {
   public remove(entity: T): void {
     const [cx, cy] = this.toCellCoords(entity.x, entity.y);
     const key = this.cellKey(cx, cy);
-    this.cells.get(key)?.delete(entity);
+    const cell = this.cells.get(key);
+    if (cell) {
+      cell.delete(entity);
+      if (cell.size === 0) {
+        this.cells.delete(key);
+      }
+    }
   }
 
   /** Query all entities within radius of a point. */

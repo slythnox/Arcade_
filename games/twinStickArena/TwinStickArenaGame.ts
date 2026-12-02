@@ -2,617 +2,376 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import { Vector2 } from "../../core/math/vector";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
 
-type EnemyType = "chaser" | "shooter" | "tank";
-type WeaponMode = "railgun" | "spread" | "hyperbeam";
+export type TrophicTier = "flora" | "grazer" | "predator";
 
-interface Enemy {
+interface Organism {
+  id: number;
+  tier: TrophicTier;
   pos: Vector2;
   vel: Vector2;
-  speed: number;
-  hp: number;
-  maxHp: number;
-  type: EnemyType;
-  shootCooldown: number;
-  animFrame: number;
+  energy: number;
+  cooldown: number;
 }
 
-interface Bullet {
-  pos: Vector2;
-  vel: Vector2;
-  isEnemy: boolean;
-  color: string;
-  glow: string;
-  isPierce?: boolean;
-  damage: number;
-}
-
-interface PowerupItem {
-  pos: Vector2;
-  type: "spread" | "hyperbeam" | "shield";
-  duration: number;
-  color: string;
-}
-
-export class TwinStickArenaGame implements GameInstance {
+export class SymbiosisGame implements GameInstance {
   private ctx!: GameContext;
-  private playerPos: Vector2 = new Vector2(300, 350);
-  private playerVel: Vector2 = new Vector2(0, 0);
-  private aimAngle: number = 0;
-  private bullets: Bullet[] = [];
-  private enemies: Enemy[] = [];
-  private powerups: PowerupItem[] = [];
+  private nextId = 1;
+  private organisms: Organism[] = [];
+  private hostId: number | null = null;
+  private symbiotePos: Vector2 = new Vector2(300, 350);
 
-  private moveLeft: boolean = false;
-  private moveRight: boolean = false;
-  private moveUp: boolean = false;
-  private moveDown: boolean = false;
-  private isShooting: boolean = false;
+  private moveLeft = false;
+  private moveRight = false;
+  private moveUp = false;
+  private moveDown = false;
 
-  private spawnTimer: number = 0;
-  private shootTimer: number = 0;
-  private recoilOffset: number = 0;
-  private muzzleFlashTimer: number = 0;
-  private currentWeapon: WeaponMode = "railgun";
-  private weaponDuration: number = 0;
+  private level = 1;
+  private readonly maxLevels = 6;
+  private cycleTimer = 20;
+  private score = 0;
 
-  private score: number = 0;
-  private level: number = 1;
-  private lives: number = 3;
-  private shield: number = 100;
-  private gameOver: boolean = false;
-  private isPaused: boolean = false;
-  private animTime: number = 0;
-
-  private boundPointerMove?: (e: MouseEvent | PointerEvent) => void;
-  private boundPointerDown?: (e: MouseEvent | PointerEvent) => void;
-  private boundPointerUp?: (e: MouseEvent | PointerEvent) => void;
+  private isWon = false;
+  private campaignWon = false;
+  private gameOver = false;
+  private isPaused = false;
+  private stageClearTimer = 0;
+  private animTime = 0;
 
   public init(ctx: GameContext): void {
     this.ctx = ctx;
     this.reset();
-    this.attachMouseControls();
-  }
-
-  private attachMouseControls(): void {
-    if (typeof window === "undefined") return;
-    const canvas = (this.ctx.renderer as PixelRenderer).getContext?.()?.canvas;
-    if (!canvas) return;
-
-    this.boundPointerMove = (e: MouseEvent | PointerEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      const scaleX = canvas.width / rect.width;
-      const scaleY = canvas.height / rect.height;
-      const mx = (e.clientX - rect.left) * scaleX;
-      const my = (e.clientY - rect.top) * scaleY;
-      this.aimAngle = Math.atan2(my - this.playerPos.y, mx - this.playerPos.x);
-    };
-
-    this.boundPointerDown = (e: MouseEvent | PointerEvent) => {
-      if (this.isPaused || this.gameOver) return;
-      this.isShooting = true;
-    };
-
-    this.boundPointerUp = () => {
-      this.isShooting = false;
-    };
-
-    canvas.addEventListener("pointermove", this.boundPointerMove);
-    canvas.addEventListener("pointerdown", this.boundPointerDown);
-    window.addEventListener("pointerup", this.boundPointerUp);
   }
 
   public reset(seed?: number): void {
     if (seed !== undefined) this.ctx.random.reset(seed);
-    this.playerPos = new Vector2(300, 350);
-    this.playerVel = new Vector2(0, 0);
-    this.aimAngle = 0;
-    this.bullets = [];
-    this.enemies = [];
-    this.powerups = [];
-    this.score = 0;
+    this.ctx.particles.clear();
+    this.nextId = 1;
     this.level = 1;
-    this.lives = 3;
-    this.shield = 100;
-    this.spawnTimer = 0;
-    this.shootTimer = 0;
-    this.recoilOffset = 0;
-    this.muzzleFlashTimer = 0;
-    this.currentWeapon = "railgun";
-    this.weaponDuration = 0;
+    this.score = 0;
+    this.isWon = false;
+    this.campaignWon = false;
     this.gameOver = false;
     this.isPaused = false;
+    this.stageClearTimer = 0;
     this.animTime = 0;
+    this.moveLeft = false;
+    this.moveRight = false;
+    this.moveUp = false;
+    this.moveDown = false;
+    this.loadBiome(this.level);
   }
 
-  private spawnEnemy(): void {
-    const angle = this.ctx.random.next() * Math.PI * 2;
-    const dist = 360;
-    const x = 300 + Math.cos(angle) * dist;
-    const y = 350 + Math.sin(angle) * dist;
+  private spawnOrganism(tier: TrophicTier, x?: number, y?: number): Organism {
+    const org: Organism = {
+      id: this.nextId++,
+      tier,
+      pos: new Vector2(x ?? 80 + this.ctx.random.next() * 440, y ?? 100 + this.ctx.random.next() * 500),
+      vel: new Vector2((this.ctx.random.next() - 0.5) * 80, (this.ctx.random.next() - 0.5) * 80),
+      energy: 100,
+      cooldown: 0,
+    };
+    this.organisms.push(org);
+    return org;
+  }
 
-    const roll = this.ctx.random.next();
-    let type: EnemyType = "chaser";
-    let hp = 1;
-    let speed = 145 + this.level * 10;
+  private loadBiome(lvl: number): void {
+    this.organisms = [];
+    this.hostId = null;
+    this.symbiotePos = new Vector2(300, 350);
+    this.cycleTimer = 18 + lvl * 2;
 
-    if (roll > 0.65 && this.level >= 2) {
-      type = "shooter";
-      hp = 3;
-      speed = 95 + this.level * 6;
-    } else if (roll > 0.88 && this.level >= 3) {
-      type = "tank";
-      hp = 8;
-      speed = 65 + this.level * 5;
+    const floraCount = 6 + lvl;
+    const grazerCount = 4 + Math.floor(lvl / 2);
+    const predCount = 2 + Math.floor(lvl / 2);
+
+    for (let i = 0; i < floraCount; i++) this.spawnOrganism("flora");
+    for (let i = 0; i < grazerCount; i++) this.spawnOrganism("grazer");
+    for (let i = 0; i < predCount; i++) this.spawnOrganism("predator");
+
+    // Start latched to first grazer for immediate control
+    const starter = this.organisms.find((o) => o.tier === "grazer");
+    if (starter) this.hostId = starter.id;
+  }
+
+  public latchOrEject(): void {
+    if (this.gameOver || this.isWon || this.isPaused) return;
+    if (this.hostId !== null) {
+      const current = this.organisms.find((o) => o.id === this.hostId);
+      if (current) this.symbiotePos.set(current.pos.x, current.pos.y);
+      this.hostId = null;
+      this.ctx.audio?.playRotate?.();
+      return;
     }
 
-    this.enemies.push({
-      pos: new Vector2(x, y),
-      vel: new Vector2(0, 0),
-      speed,
-      hp,
-      maxHp: hp,
-      type,
-      shootCooldown: 1.5 + this.ctx.random.next() * 1.5,
-      animFrame: 0,
-    });
+    let best: Organism | null = null;
+    let bestDist = 90;
+    for (const o of this.organisms) {
+      if (o.tier === "flora") continue;
+      const d = Math.hypot(o.pos.x - this.symbiotePos.x, o.pos.y - this.symbiotePos.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = o;
+      }
+    }
+    if (best) {
+      this.hostId = best.id;
+      this.ctx.audio?.playPowerUp?.();
+      this.ctx.particles.emitBurst(best.pos.x, best.pos.y, 14, ["#00F0FF", "#34D399"], 40, 140);
+    }
+  }
+
+  private triggerHostTrait(): void {
+    if (this.gameOver || this.isWon || this.isPaused || this.hostId === null) return;
+    const host = this.organisms.find((o) => o.id === this.hostId);
+    if (!host || host.cooldown > 0) return;
+
+    host.cooldown = 1.6;
+    if (host.tier === "grazer") {
+      // Dash toward movement & bud a new flora seed nearby
+      host.vel.x *= 2.4;
+      host.vel.y *= 2.4;
+      this.spawnOrganism("flora", host.pos.x + (this.ctx.random.next() - 0.5) * 40, host.pos.y + (this.ctx.random.next() - 0.5) * 40);
+      this.ctx.audio?.playMove?.();
+      this.ctx.particles.emitText("BLOOM", host.pos.x, host.pos.y - 16, "#22C55E", 12);
+    } else if (host.tier === "predator") {
+      // Nourish nearby grazers / stabilize energy pulse
+      for (const o of this.organisms) {
+        if (Math.hypot(o.pos.x - host.pos.x, o.pos.y - host.pos.y) < 120) {
+          o.energy = Math.min(120, o.energy + 30);
+        }
+      }
+      this.ctx.audio?.playPowerUp?.();
+      this.ctx.particles.emitBurst(host.pos.x, host.pos.y, 16, ["#A855F7", "#00F0FF"], 60, 180);
+    }
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
     if (this.gameOver || this.isPaused) return;
     this.animTime += dt;
 
-    if (this.muzzleFlashTimer > 0) this.muzzleFlashTimer -= dt;
-    if (this.recoilOffset > 0) this.recoilOffset = Math.max(0, this.recoilOffset - dt * 30);
+    if (this.isWon && !this.campaignWon) {
+      this.stageClearTimer += dt;
+      if (this.stageClearTimer >= 1.5) {
+        this.isWon = false;
+        this.level++;
+        this.loadBiome(this.level);
+      }
+      return;
+    }
+    if (this.campaignWon) return;
 
-    if (this.weaponDuration > 0) {
-      this.weaponDuration -= dt;
-      if (this.weaponDuration <= 0) {
-        this.currentWeapon = "railgun";
+    this.cycleTimer -= dt;
+    this.score += Math.round(dt * 40);
+
+    const ptr = this.ctx.input.getPointer();
+    if (ptr.justPressed && ptr.isInside) {
+      const clicked = this.organisms.find(
+        (o) => o.tier !== "flora" && Math.hypot(o.pos.x - ptr.x, o.pos.y - ptr.y) < 28
+      );
+      if (clicked) {
+        this.hostId = clicked.id;
+        this.ctx.audio?.playPowerUp?.();
+      } else {
+        this.latchOrEject();
       }
     }
 
-    // Smooth movement physics
-    const accel = 1800;
-    const friction = 0.86;
-    let inputX = 0;
-    let inputY = 0;
-    if (this.moveLeft) inputX -= 1;
-    if (this.moveRight) inputX += 1;
-    if (this.moveUp) inputY -= 1;
-    if (this.moveDown) inputY += 1;
+    const ix = (this.moveRight ? 1 : 0) - (this.moveLeft ? 1 : 0);
+    const iy = (this.moveDown ? 1 : 0) - (this.moveUp ? 1 : 0);
 
-    if (inputX !== 0 && inputY !== 0) {
-      inputX *= 0.7071;
-      inputY *= 0.7071;
+    if (this.hostId === null) {
+      this.symbiotePos.x = Math.max(30, Math.min(570, this.symbiotePos.x + ix * 240 * dt));
+      this.symbiotePos.y = Math.max(70, Math.min(640, this.symbiotePos.y + iy * 240 * dt));
     }
 
-    this.playerVel.x += inputX * accel * dt;
-    this.playerVel.y += inputY * accel * dt;
-    this.playerVel.x *= friction;
-    this.playerVel.y *= friction;
+    // Simulate organisms
+    for (let i = this.organisms.length - 1; i >= 0; i--) {
+      const o = this.organisms[i];
+      if (o.cooldown > 0) o.cooldown = Math.max(0, o.cooldown - dt);
 
-    this.playerPos.x += this.playerVel.x * dt;
-    this.playerPos.y += this.playerVel.y * dt;
-
-    // Arena boundary collision (circular radius 250)
-    const arenaRadius = 250;
-    const distFromCenter = Math.hypot(this.playerPos.x - 300, this.playerPos.y - 350);
-    if (distFromCenter > arenaRadius) {
-      const angle = Math.atan2(this.playerPos.y - 350, this.playerPos.x - 300);
-      this.playerPos.x = 300 + Math.cos(angle) * arenaRadius;
-      this.playerPos.y = 350 + Math.sin(angle) * arenaRadius;
-    }
-
-    // Auto-fire / Trigger Fire
-    this.shootTimer -= dt;
-    if (this.shootTimer <= 0 && (this.isShooting || this.enemies.length > 0)) {
-      this.fireWeapon();
-    }
-
-    // Spawn enemies
-    this.spawnTimer += dt;
-    const spawnRate = Math.max(0.45, 1.4 - this.level * 0.12);
-    if (this.spawnTimer >= spawnRate) {
-      this.spawnTimer = 0;
-      this.spawnEnemy();
-    }
-
-    // Update bullets
-    for (let i = this.bullets.length - 1; i >= 0; i--) {
-      const b = this.bullets[i];
-      b.pos.x += b.vel.x * dt;
-      b.pos.y += b.vel.y * dt;
-
-      // Arena boundary collision
-      const bDist = Math.hypot(b.pos.x - 300, b.pos.y - 350);
-      if (bDist > arenaRadius + 20) {
-        globalParticles.emitBurst(b.pos.x, b.pos.y, 4, [b.color, "#FFFFFF"], 30, 100);
-        this.bullets.splice(i, 1);
-        continue;
+      if (o.id === this.hostId) {
+        const spd = o.tier === "predator" ? 260 : 210;
+        o.vel.x = ix * spd;
+        o.vel.y = iy * spd;
+        this.symbiotePos.set(o.pos.x, o.pos.y);
+      } else if (o.tier === "flora") {
+        o.vel.x = 0;
+        o.vel.y = 0;
+        o.energy = Math.min(100, o.energy + dt * 4);
+        if (this.ctx.random.next() < dt * 0.08 && this.organisms.filter((x) => x.tier === "flora").length < 18) {
+          this.spawnOrganism("flora", o.pos.x + (this.ctx.random.next() - 0.5) * 60, o.pos.y + (this.ctx.random.next() - 0.5) * 60);
+        }
+      } else {
+        // AI Seek Food + Metabolize Energy
+        o.energy -= dt * (4.5 + this.level * 0.6);
+        const preyTier: TrophicTier = o.tier === "grazer" ? "flora" : "grazer";
+        let nearest: Organism | null = null;
+        let minD = 9999;
+        for (const cand of this.organisms) {
+          if (cand.tier !== preyTier) continue;
+          const d = Math.hypot(cand.pos.x - o.pos.x, cand.pos.y - o.pos.y);
+          if (d < minD) { minD = d; nearest = cand; }
+        }
+        if (nearest) {
+          const dx = nearest.pos.x - o.pos.x;
+          const dy = nearest.pos.y - o.pos.y;
+          const len = Math.max(1, Math.hypot(dx, dy));
+          const spd = o.tier === "predator" ? 95 + this.level * 8 : 80 + this.level * 5;
+          o.vel.x += ((dx / len) * spd - o.vel.x) * Math.min(1, dt * 3);
+          o.vel.y += ((dy / len) * spd - o.vel.y) * Math.min(1, dt * 3);
+        }
       }
 
-      if (!b.isEnemy) {
-        // Player bullet hits enemy
-        for (let j = this.enemies.length - 1; j >= 0; j--) {
-          const e = this.enemies[j];
-          const hitDist = e.type === "tank" ? 24 : 16;
-          if (Math.hypot(b.pos.x - e.pos.x, b.pos.y - e.pos.y) < hitDist) {
-            e.hp -= b.damage;
-            this.score += 25 * this.level;
-            this.ctx.audio?.playHit?.();
-            globalParticles.emitBurst(b.pos.x, b.pos.y, 10, ["#C084FC", "#E879F9", "#FFFFFF"], 60, 200);
+      o.pos.x = Math.max(30, Math.min(570, o.pos.x + o.vel.x * dt));
+      o.pos.y = Math.max(75, Math.min(640, o.pos.y + o.vel.y * dt));
 
-            if (!b.isPierce) {
-              this.bullets.splice(i, 1);
+      // Trophic Feeding
+      if (o.tier === "grazer" || o.tier === "predator") {
+        const preyTier: TrophicTier = o.tier === "grazer" ? "flora" : "grazer";
+        for (let j = this.organisms.length - 1; j >= 0; j--) {
+          if (i === j) continue;
+          const prey = this.organisms[j];
+          if (prey.tier === preyTier && Math.hypot(prey.pos.x - o.pos.x, prey.pos.y - o.pos.y) < 22) {
+            o.energy = Math.min(120, o.energy + 45);
+            if (o.id === this.hostId) {
+              this.score += 120;
+              this.ctx.audio?.playCoin?.();
             }
-
-            if (e.hp <= 0) {
-              // Enemy Destroyed!
-              const pts = (e.type === "tank" ? 500 : e.type === "shooter" ? 250 : 100) * this.level;
-              this.score += pts;
-              this.ctx.audio?.playExplosion?.();
-              globalParticles.emitBurst(e.pos.x, e.pos.y, 22, ["#C084FC", "#EF4444", "#F59E0B", "#FFFFFF"], 90, 280);
-              globalParticles.emitText(`+${pts}`, e.pos.x, e.pos.y - 10, "#C084FC", 14);
-
-              // Chance to drop weapon powerup
-              if (this.ctx.random.next() < 0.22) {
-                const pTypes: ("spread" | "hyperbeam" | "shield")[] = ["spread", "hyperbeam", "shield"];
-                const pType = pTypes[Math.floor(this.ctx.random.next() * pTypes.length)];
-                this.powerups.push({
-                  pos: new Vector2(e.pos.x, e.pos.y),
-                  type: pType,
-                  duration: 8.0,
-                  color: pType === "spread" ? "#F59E0B" : pType === "hyperbeam" ? "#00F0FF" : "#38BDF8",
-                });
-              }
-
-              this.enemies.splice(j, 1);
+            if (prey.id === this.hostId) this.hostId = null;
+            this.organisms.splice(j, 1);
+            if (j < i) i--;
+            if (o.energy > 110 && this.organisms.length < 28) {
+              o.energy -= 45;
+              this.spawnOrganism(o.tier, o.pos.x + 15, o.pos.y + 15);
             }
             break;
           }
         }
-      } else {
-        // Enemy bullet hits player
-        if (Math.hypot(b.pos.x - this.playerPos.x, b.pos.y - this.playerPos.y) < 18) {
-          this.bullets.splice(i, 1);
-          this.shield -= 25;
-          this.ctx.audio?.playHit?.();
-          globalParticles.emitBurst(this.playerPos.x, this.playerPos.y, 14, ["#EF4444", "#F59E0B", "#FFFFFF"], 70, 220);
+      }
 
-          if (this.shield <= 0) {
-            this.lives--;
-            this.shield = 100;
-            this.ctx.audio?.playGameOver?.();
-            if (this.lives <= 0) {
-              this.gameOver = true;
-              this.ctx.session.setStatus("game-over");
-            }
-          }
-        }
+      if (o.energy <= 0) {
+        if (o.id === this.hostId) this.hostId = null;
+        this.organisms.splice(i, 1);
       }
     }
 
-    // Update powerups collection
-    for (let i = this.powerups.length - 1; i >= 0; i--) {
-      const p = this.powerups[i];
-      if (Math.hypot(p.pos.x - this.playerPos.x, p.pos.y - this.playerPos.y) < 26) {
-        if (p.type === "shield") {
-          this.shield = 100;
-        } else {
-          this.currentWeapon = p.type;
-          this.weaponDuration = 10;
-        }
-        this.ctx.audio?.playPowerUp?.();
-        globalParticles.emitBurst(p.pos.x, p.pos.y, 16, [p.color, "#FFFFFF"], 60, 200);
-        globalParticles.emitText(`${p.type.toUpperCase()} ACQUIRED!`, this.playerPos.x, this.playerPos.y - 25, p.color, 14);
-        this.powerups.splice(i, 1);
-      }
+    const floraN = this.organisms.filter((o) => o.tier === "flora").length;
+    const grazerN = this.organisms.filter((o) => o.tier === "grazer").length;
+    const predN = this.organisms.filter((o) => o.tier === "predator").length;
+
+    if (floraN === 0 || grazerN === 0 || predN === 0) {
+      this.gameOver = true;
+      this.ctx.audio?.playGameOver?.();
+      this.ctx.session.endSession("lost");
+      return;
     }
 
-    // Update enemies
-    for (let i = this.enemies.length - 1; i >= 0; i--) {
-      const e = this.enemies[i];
-      e.animFrame += dt * 8;
-
-      const dx = this.playerPos.x - e.pos.x;
-      const dy = this.playerPos.y - e.pos.y;
-      const dist = Math.hypot(dx, dy);
-
-      if (dist > 1) {
-        e.pos.x += (dx / dist) * e.speed * dt;
-        e.pos.y += (dy / dist) * e.speed * dt;
-      }
-
-      // Shooter behavior
-      if (e.type === "shooter") {
-        e.shootCooldown -= dt;
-        if (e.shootCooldown <= 0) {
-          e.shootCooldown = 2.0;
-          const sAngle = Math.atan2(dy, dx);
-          this.bullets.push({
-            pos: new Vector2(e.pos.x, e.pos.y),
-            vel: new Vector2(Math.cos(sAngle) * 280, Math.sin(sAngle) * 280),
-            isEnemy: true,
-            color: "#EF4444",
-            glow: "#FCA5A5",
-            damage: 20,
-          });
-          this.ctx.audio?.playLaser?.();
-        }
-      }
-
-      // Contact collision with player
-      if (dist < 22) {
-        this.enemies.splice(i, 1);
-        this.shield -= 35;
-        this.ctx.audio?.playExplosion?.();
-        globalParticles.emitBurst(e.pos.x, e.pos.y, 16, ["#EF4444", "#F59E0B"], 70, 240);
-
-        if (this.shield <= 0) {
-          this.lives--;
-          this.shield = 100;
-          if (this.lives <= 0) {
-            this.gameOver = true;
-            this.ctx.session.setStatus("game-over");
-          }
-        }
-      }
-    }
-
-    // Level progression
-    if (this.score >= this.level * 3000) {
-      this.level++;
-      this.shield = 100;
+    if (this.cycleTimer <= 0) {
+      this.isWon = true;
+      this.stageClearTimer = 0;
+      this.score += 800 * this.level;
       this.ctx.audio?.playVictory?.();
-      globalParticles.emitBurst(300, 350, 30, ["#C084FC", "#00F0FF", "#ffd84d"], 90, 300);
-      globalParticles.emitText(`LEVEL ${this.level} COMMENCING`, 300, 300, "#C084FC", 18);
-    }
-  }
-
-  private fireWeapon(): void {
-    const spd = 720;
-    this.recoilOffset = 6;
-    this.muzzleFlashTimer = 0.08;
-    this.ctx.audio?.playLaser?.();
-
-    const barrelX = this.playerPos.x + Math.cos(this.aimAngle) * 28;
-    const barrelY = this.playerPos.y + Math.sin(this.aimAngle) * 28;
-
-    if (this.currentWeapon === "spread") {
-      this.shootTimer = 0.18;
-      const spreadAngles = [-0.15, 0, 0.15];
-      for (const ang of spreadAngles) {
-        const finalAng = this.aimAngle + ang;
-        this.bullets.push({
-          pos: new Vector2(barrelX, barrelY),
-          vel: new Vector2(Math.cos(finalAng) * spd, Math.sin(finalAng) * spd),
-          isEnemy: false,
-          color: "#E879F9",
-          glow: "#F5D0FE",
-          damage: 2,
-        });
+      if (this.level >= this.maxLevels) {
+        this.campaignWon = true;
+        this.score += 2000;
+        this.ctx.session.endSession("won");
       }
-    } else if (this.currentWeapon === "hyperbeam") {
-      this.shootTimer = 0.12;
-      this.bullets.push({
-        pos: new Vector2(barrelX, barrelY),
-        vel: new Vector2(Math.cos(this.aimAngle) * 900, Math.sin(this.aimAngle) * 900),
-        isEnemy: false,
-        color: "#00F0FF",
-        glow: "#FFFFFF",
-        isPierce: true,
-        damage: 4,
-      });
-    } else {
-      // Standard Sci-Fi Plasma Railgun
-      this.shootTimer = 0.16;
-      this.bullets.push({
-        pos: new Vector2(barrelX, barrelY),
-        vel: new Vector2(Math.cos(this.aimAngle) * spd, Math.sin(this.aimAngle) * spd),
-        isEnemy: false,
-        color: "#C084FC",
-        glow: "#E879F9",
-        damage: 2,
-      });
     }
-
-    globalParticles.emitBurst(barrelX, barrelY, 6, ["#C084FC", "#E879F9", "#FFFFFF"], 40, 140);
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
+    if (action === "RESTART" && isPressed) {
+      this.reset();
+      return;
+    }
+    if (this.isPaused || this.gameOver || this.isWon) {
+      this.moveLeft = false;
+      this.moveRight = false;
+      this.moveUp = false;
+      this.moveDown = false;
+      return;
+    }
+
     if (action === "MOVE_LEFT") this.moveLeft = isPressed;
     if (action === "MOVE_RIGHT") this.moveRight = isPressed;
     if (action === "MOVE_UP") this.moveUp = isPressed;
     if (action === "MOVE_DOWN") this.moveDown = isPressed;
-
-    if (action === "ACTION_PRIMARY") {
-      this.isShooting = isPressed;
-    }
-    if (action === "ACTION_SECONDARY" && isPressed) {
-      // Manual aim sweep
-      this.aimAngle += Math.PI / 4;
-    }
-    if (action === "RESTART" && isPressed) this.reset();
+    if (action === "ACTION_PRIMARY" && isPressed) this.latchOrEject();
+    if ((action === "ACTION_SECONDARY" || action === "ROTATE") && isPressed) this.triggerHostTrait();
   }
 
-  public pause(): void { this.isPaused = true; }
+  public pause(): void {
+    this.isPaused = true;
+    this.moveLeft = false;
+    this.moveRight = false;
+    this.moveUp = false;
+    this.moveDown = false;
+  }
+
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {
-    if (typeof window !== "undefined" && this.boundPointerMove && this.boundPointerDown && this.boundPointerUp) {
-      const canvas = (this.ctx.renderer as PixelRenderer).getContext?.()?.canvas;
-      canvas?.removeEventListener("pointermove", this.boundPointerMove);
-      canvas?.removeEventListener("pointerdown", this.boundPointerDown);
-      window.removeEventListener("pointerup", this.boundPointerUp);
-    }
-  }
-
+  public destroy(): void { this.ctx.particles.clear(); }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
-  public getLives(): number { return this.lives; }
+
+  public getTelemetry(): HudMetric[] {
+    const fl = this.organisms.filter((o) => o.tier === "flora").length;
+    const gr = this.organisms.filter((o) => o.tier === "grazer").length;
+    const pr = this.organisms.filter((o) => o.tier === "predator").length;
+    return [
+      { label: "BIOME", value: `${this.level}/${this.maxLevels}`, accent: "cyan" },
+      { label: "CYCLE", value: `${Math.max(0, Math.ceil(this.cycleTimer))}s`, accent: "yellow" },
+      { label: "F/G/P", value: `${fl}/${gr}/${pr}`, accent: "green" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
-    pr.clear("#040714");
-
     const w = renderer.getWidth();
     const h = renderer.getHeight();
+    pr.clear("#05151B");
+    pr.drawGrid(10, 12, 60, "rgba(52, 211, 153, 0.05)", 0, 0);
 
-    // 1. Cyber Hex Arena Floor & Perimeter Forcefield
-    const arenaRadius = 250;
-    pr.drawCircle(300, 350, arenaRadius + 8, "#1E293B", false);
-    pr.drawCircle(300, 350, arenaRadius, "rgba(168, 85, 247, 0.25)", false);
-    pr.drawCircle(300, 350, arenaRadius - 10, "rgba(168, 85, 247, 0.08)", false);
-
-    // Glowing Arena Center Power Matrix
-    pr.drawCircle(300, 350, 48, "rgba(192, 132, 252, 0.08)", true);
-    pr.drawCircle(300, 350, 36, "#0F172A", true);
-    pr.drawCircle(300, 350, 36, "#A855F7", false);
-
-    // Cyber Arena Grid Lines
-    pr.drawGrid(8, 9, 65, "rgba(168, 85, 247, 0.05)", 40, 90);
-
-    // 2. Draw Weapon Powerup Crates
-    for (const p of this.powerups) {
-      pr.drawPixelBlock(p.pos.x - 12, p.pos.y - 12, 24, p.color, "#FFFFFF", "#0F172A");
-      pr.drawCircle(p.pos.x, p.pos.y, 16, `rgba(192, 132, 252, 0.3)`, false);
-      pr.drawText(p.type[0].toUpperCase(), p.pos.x, p.pos.y + 4, { size: 10, color: "#FFFFFF", align: "center", font: "monospace" });
-    }
-
-    // 3. Draw Overhauled Enemies
-    for (const e of this.enemies) {
-      if (e.type === "tank") {
-        // Goliath Mech Tank (Quad-Track Heavy War Mech)
-        pr.drawPixelBlock(e.pos.x - 18, e.pos.y - 18, 36, "#1E293B", "#475569", "#0F172A");
-        pr.drawRect(e.pos.x - 14, e.pos.y - 14, 28, 28, "#DC2626", true);
-        pr.drawCircle(e.pos.x, e.pos.y, 8, "#FACC15", true);
-        // Dual Heavy Barrel Cannons
-        pr.drawRect(e.pos.x - 6, e.pos.y - 24, 4, 10, "#94A3B8", true);
-        pr.drawRect(e.pos.x + 2, e.pos.y - 24, 4, 10, "#94A3B8", true);
-      } else if (e.type === "shooter") {
-        // Plasma Turret Walker (Violet/Purple Bipedal Mech)
-        pr.drawPixelBlock(e.pos.x - 13, e.pos.y - 13, 26, "#6B21A8", "#C084FC", "#3B0764");
-        pr.drawCircle(e.pos.x, e.pos.y, 6, "#EF4444", true);
-        pr.drawCircle(e.pos.x, e.pos.y, 2, "#FFFFFF", true);
+    for (const o of this.organisms) {
+      const isHost = o.id === this.hostId;
+      if (o.tier === "flora") {
+        pr.drawCircle(o.pos.x, o.pos.y, 7, "#22C55E", true);
+      } else if (o.tier === "grazer") {
+        pr.drawCircle(o.pos.x, o.pos.y, 12, "#38BDF8", true);
+        if (isHost) pr.drawCircle(o.pos.x, o.pos.y, 17, "#FACC15", false);
       } else {
-        // Arachnid Chaser Drone (Skittering Red Spider Drone)
-        const legWiggle = Math.sin(e.animFrame) * 4;
-        pr.drawPixelBlock(e.pos.x - 10, e.pos.y - 10, 20, "#DC2626", "#F87171", "#7F1D1D");
-        pr.drawCircle(e.pos.x - 3, e.pos.y - 3, 2, "#FDE047", true); // Glowing optic eyes
-        pr.drawCircle(e.pos.x + 3, e.pos.y - 3, 2, "#FDE047", true);
-        // Skittering Legs
-        pr.drawLine(e.pos.x - 10, e.pos.y - 6, e.pos.x - 16, e.pos.y - 10 + legWiggle, "#EF4444", 2);
-        pr.drawLine(e.pos.x + 10, e.pos.y - 6, e.pos.x + 16, e.pos.y - 10 - legWiggle, "#EF4444", 2);
-        pr.drawLine(e.pos.x - 10, e.pos.y + 6, e.pos.x - 16, e.pos.y + 10 - legWiggle, "#EF4444", 2);
-        pr.drawLine(e.pos.x + 10, e.pos.y + 6, e.pos.x + 16, e.pos.y + 10 + legWiggle, "#EF4444", 2);
-      }
-
-      // Enemy Health Bar
-      if (e.hp < e.maxHp) {
-        const barW = 26;
-        const hpPct = e.hp / e.maxHp;
-        pr.drawRect(e.pos.x - barW / 2, e.pos.y - 24, barW, 4, "#0F172A", true);
-        pr.drawRect(e.pos.x - barW / 2, e.pos.y - 24, barW * hpPct, 4, "#22C55E", true);
+        pr.drawRect(o.pos.x - 13, o.pos.y - 13, 26, 26, "#A855F7", true);
+        if (isHost) pr.drawRect(o.pos.x - 17, o.pos.y - 17, 34, 34, "#FACC15", false);
       }
     }
 
-    // 4. Draw Bullets (High-Velocity Plasma Slugs & Beams)
-    for (const b of this.bullets) {
-      if (b.isPierce) {
-        pr.drawCircle(b.pos.x, b.pos.y, 6, b.color, true);
-        pr.drawCircle(b.pos.x, b.pos.y, 3, "#FFFFFF", true);
-      } else {
-        pr.drawCircle(b.pos.x, b.pos.y, b.isEnemy ? 4 : 3.5, b.color, true);
-        pr.drawCircle(b.pos.x, b.pos.y, 1.5, b.glow, true);
-      }
+    if (this.hostId === null) {
+      pr.drawCircle(this.symbiotePos.x, this.symbiotePos.y, 8, "#FACC15", true);
+      pr.drawCircle(this.symbiotePos.x, this.symbiotePos.y, 14, "#00F0FF", false);
     }
 
-    // 5. Draw Player Commando & Sci-Fi Railgun Rifle (Matching User Reference Image)
-    const px = this.playerPos.x;
-    const py = this.playerPos.y;
+    this.ctx.particles.render(pr);
 
-    // Player Armored Chassis Body
-    pr.drawPixelBlock(px - 14, py - 14, 28, "#0284C7", "#38BDF8", "#0369A1");
-    // Visor Helmet
-    pr.drawCircle(px, py, 8, "#00F0FF", true);
-    pr.drawCircle(px, py, 4, "#FFFFFF", true);
+    pr.drawRect(12, 12, w - 24, 42, "rgba(8, 14, 28, 0.94)", true);
+    pr.drawText(`SYMBIOSIS • BIOME ${this.level}/${this.maxLevels}`, 24, 38, { size: 12, color: "#34D399", font: "monospace" });
+    pr.drawText(`BALANCE: ${Math.max(0, Math.ceil(this.cycleTimer))}s`, w - 24, 38, { size: 12, color: "#FFD84D", align: "right", font: "monospace" });
 
-    // Aim Laser Sight Line
-    const sightX = px + Math.cos(this.aimAngle) * 50;
-    const sightY = py + Math.sin(this.aimAngle) * 50;
-    pr.drawLine(px, py, sightX, sightY, "rgba(192, 132, 252, 0.4)", 1);
-    pr.drawCircle(sightX, sightY, 3, "#C084FC", false);
+    pr.drawText("[WASD: PILOT  •  SPACE/CLICK: HIJACK HOST  •  X: HOST TRAIT]", w / 2, h - 16, {
+      size: 8.5, color: "#94A3B8", align: "center", font: "monospace",
+    });
 
-    // --- DRAW THE SCI-FI PLASMA RAILGUN RIFLE ---
-    pr.save();
-    pr.translate(px, py);
-    pr.rotate(this.aimAngle);
-
-    const recoil = -this.recoilOffset;
-
-    // 1. Heavy Titanium Chassis & Thumbhole Stock
-    pr.drawRect(recoil - 6, -3, 16, 6, "#1E293B", true);
-    pr.drawRect(recoil - 10, -1, 6, 8, "#0F172A", true);  // Thumbhole Stock
-    pr.drawRect(recoil - 14, -3, 6, 8, "#334155", true);  // Buttpad
-
-    // 2. Main Receiver & Illuminated Plasma Coils (Purple/Violet Slots)
-    pr.drawRect(recoil + 8, -4, 18, 8, "#1E293B", true);
-    pr.drawRect(recoil + 10, -2, 4, 3, "#C084FC", true);  // Violet Energy Slot 1
-    pr.drawRect(recoil + 16, -2, 4, 3, "#C084FC", true);  // Violet Energy Slot 2
-    pr.drawRect(recoil + 22, -2, 4, 3, "#E879F9", true);  // Violet Energy Slot 3
-
-    // 3. Top Optical Scope with Purple Hologram Glint
-    pr.drawRect(recoil + 6, -8, 14, 4, "#0F172A", true);
-    pr.drawRect(recoil + 10, -7, 6, 2, "#C084FC", true);  // Scope Glint
-
-    // 4. Extended Barrel & Heavy Muzzle Suppressor
-    pr.drawRect(recoil + 26, -2, 12, 4, "#0F172A", true);  // Barrel
-    pr.drawRect(recoil + 34, -4, 10, 8, "#1E293B", true);  // Heavy Muzzle Brake
-    pr.drawRect(recoil + 36, -3, 2, 6, "#C084FC", true);  // Muzzle Port 1
-    pr.drawRect(recoil + 40, -3, 2, 6, "#E879F9", true);  // Muzzle Port 2
-
-    // 5. Purple Plasma Muzzle Flash Blast
-    if (this.muzzleFlashTimer > 0) {
-      pr.drawCircle(recoil + 48, 0, 12, "rgba(232, 121, 249, 0.6)", true);
-      pr.drawCircle(recoil + 48, 0, 7, "#C084FC", true);
-      pr.drawCircle(recoil + 48, 0, 3, "#FFFFFF", true);
-    }
-
-    pr.restore();
-
-    // 6. Render Particle Bursts & Floating Popups
-    globalParticles.render(pr);
-
-    // 7. Top HUD (Score, Level, Lives, Shield, & Active Weapon)
-    pr.drawRect(12, 12, w - 24, 34, "rgba(8, 14, 28, 0.85)", true);
-    pr.drawRect(12, 12, w - 24, 34, "#1e293b", false);
-
-    pr.drawText(`SCORE: ${this.score}`, 24, 28, { size: 12, color: "#ffd84d", font: "monospace" });
-    pr.drawText(`LEVEL ${this.level}`, 24, 42, { size: 11, color: "#C084FC", font: "monospace" });
-
-    // Center Active Weapon Badge
-    const weaponText = `WEAPON: [ ${this.currentWeapon.toUpperCase()} ]`;
-    const weaponCol = this.currentWeapon === "spread" ? "#F59E0B" : this.currentWeapon === "hyperbeam" ? "#00F0FF" : "#C084FC";
-    pr.drawText(weaponText, w / 2, 34, { size: 12, color: weaponCol, align: "center", font: "monospace" });
-
-    // Right: Lives & Shield Gauge
-    pr.drawText(`LIVES: ${"♥ ".repeat(Math.max(0, this.lives))}`, w - 24, 28, { size: 12, color: "#f43f5e", align: "right", font: "monospace" });
-
-    const shieldW = 90;
-    const shieldPct = Math.max(0, this.shield / 100);
-    pr.drawRect(w - 24 - shieldW, 36, shieldW, 6, "#0F172A", true);
-    pr.drawRect(w - 24 - shieldW, 36, shieldW * shieldPct, 6, "#38BDF8", true);
-    pr.drawRect(w - 24 - shieldW, 36, shieldW, 6, "#475569", false);
-
-    if (this.gameOver) {
-      pr.drawRect(0, h / 2 - 45, w, 90, "rgba(8, 14, 28, 0.95)", true);
-      pr.drawRect(0, h / 2 - 45, w, 90, "#FF3366", false);
-      pr.drawText("ARENA OVERRUN — GAME OVER", w / 2, h / 2 - 10, { size: 22, color: "#FF3366", align: "center", font: "monospace" });
-      pr.drawText("CLICK OR PRESS [R] TO RESTART", w / 2, h / 2 + 18, { size: 12, color: "#cbd5e1", align: "center", font: "monospace" });
+    if (this.gameOver || this.campaignWon) {
+      pr.drawRect(0, h / 2 - 48, w, 96, "rgba(8, 14, 28, 0.96)", true);
+      pr.drawRect(0, h / 2 - 48, w, 96, this.campaignWon ? "#22C55E" : "#EF4444", false);
+      pr.drawText(this.campaignWon ? "ECOSYSTEM HARMONIZED!" : "TROPHIC COLLAPSE — EXTINCTION", w / 2, h / 2 - 10, {
+        size: 19, color: this.campaignWon ? "#22C55E" : "#EF4444", align: "center", font: "monospace",
+      });
+      pr.drawText("PRESS [R] TO SEED NEW BIOSPHERE", w / 2, h / 2 + 20, { size: 12, color: "#CBD5E1", align: "center", font: "monospace" });
     }
   }
 }
+
+export const TwinStickArenaGame = SymbiosisGame;

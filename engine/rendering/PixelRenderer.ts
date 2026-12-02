@@ -10,10 +10,11 @@ export class PixelRenderer extends CanvasRenderer {
     ctx: CanvasRenderingContext2D,
     width: number,
     height: number,
-    pixelSize: number = 2
+    pixelSize: number = 2,
+    dpr: number = 1
   ) {
-    super(ctx, width, height);
-    this.pixelSize = pixelSize;
+    super(ctx, width, height, dpr);
+    this.pixelSize = Math.max(1, pixelSize);
   }
 
   public setPixelSize(size: number): void {
@@ -77,21 +78,37 @@ export class PixelRenderer extends CanvasRenderer {
     const qy = this.quantize(y);
     const qw = Math.max(this.pixelSize, this.quantize(width));
     const qh = Math.max(this.pixelSize, this.quantize(height));
-    const border = Math.max(1, this.pixelSize);
+    const border = Math.max(1, Math.floor(this.pixelSize));
 
-    // Base body
-    this.drawRect(qx, qy, qw, qh, baseColor, true);
+    // Use super.drawRect directly to avoid double-quantization and preserve exact bevel border size
+    super.drawRect(qx, qy, qw, qh, baseColor, true);
 
     if (highlightColor) {
-      // Top and left highlight bevel
-      this.drawRect(qx, qy, qw, border, highlightColor, true);
-      this.drawRect(qx, qy, border, qh, highlightColor, true);
+      super.drawRect(qx, qy, qw, border, highlightColor, true);
+      super.drawRect(qx, qy, border, qh, highlightColor, true);
     }
 
     if (shadowColor) {
-      // Bottom and right shadow bevel
-      this.drawRect(qx, qy + qh - border, qw, border, shadowColor, true);
-      this.drawRect(qx + qw - border, qy, border, qh, shadowColor, true);
+      super.drawRect(qx, qy + qh - border, qw, border, shadowColor, true);
+      super.drawRect(qx + qw - border, qy, border, qh, shadowColor, true);
     }
+  }
+
+  public override drawGrid(
+    cols: number,
+    rows: number,
+    cellSize: number,
+    color: string,
+    originX: number = 0,
+    originY: number = 0
+  ): void {
+    super.drawGrid(
+      cols,
+      rows,
+      Math.max(this.pixelSize, this.quantize(cellSize)),
+      color,
+      this.quantize(originX),
+      this.quantize(originY)
+    );
   }
 }

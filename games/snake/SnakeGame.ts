@@ -5,7 +5,7 @@ import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
 import type { GameAction } from "../../core/types/game";
 import type { GridCoord } from "../../core/types/geometry";
 import { getNextSnakeAIMove } from "./SnakeAI";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { HudMetric } from "../../core/types/game";
 
 interface PestMonster {
   col: number;
@@ -26,6 +26,9 @@ export class SnakeGame implements GameInstance {
 
   private score: number = 0;
   private level: number = 1;
+  private applesEaten: number = 0;
+  private pestsCrushed: number = 0;
+  private pestRespawnCooldown: number = 0;
   private moveTimer: number = 0;
   private moveInterval: number = 0.11;
   private gameOver: boolean = false;
@@ -45,6 +48,9 @@ export class SnakeGame implements GameInstance {
     }
     this.score = 0;
     this.level = 1;
+    this.applesEaten = 0;
+    this.pestsCrushed = 0;
+    this.pestRespawnCooldown = 0;
     this.gameOver = false;
     this.isPaused = false;
     this.direction = { col: 1, row: 0 };
@@ -52,6 +58,7 @@ export class SnakeGame implements GameInstance {
     this.moveTimer = 0;
     this.moveInterval = 0.11;
     this.pests = [];
+    this.ctx.particles.clear();
 
     const startCol = 6;
     const startRow = 11;
@@ -85,17 +92,23 @@ export class SnakeGame implements GameInstance {
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
     if (this.gameOver || this.isPaused) return;
 
     this.moveTimer += dt;
-
-    // Check pest monster spawns when body length >= 5
-    if (this.body.length >= 5 && this.pests.length === 0) {
-      this.pests.push({ col: this.cols - 2, row: 2, timer: 0 });
+    if (this.pestRespawnCooldown > 0) {
+      this.pestRespawnCooldown = Math.max(0, this.pestRespawnCooldown - dt);
     }
-    if (this.body.length >= 10 && this.pests.length === 1) {
-      this.pests.push({ col: 2, row: this.rows - 3, timer: 0 });
+
+    // Spawn pest monsters cleanly away from snake body when cooldown elapsed
+    const targetPests = this.body.length >= 10 ? 2 : this.body.length >= 5 ? 1 : 0;
+    if (this.pests.length < targetPests && this.pestRespawnCooldown <= 0) {
+      const candidate = this.pests.length === 0 ? { col: this.cols - 2, row: 2 } : { col: 2, row: this.rows - 3 };
+      const overlapsBody = this.body.some((seg) => seg.col === candidate.col && seg.row === candidate.row);
+      if (!overlapsBody) {
+        this.pests.push({ col: candidate.col, row: candidate.row, timer: 0 });
+        this.pestRespawnCooldown = 3.0;
+      }
     }
 
     // Update Pest AI (hunt food)
@@ -113,14 +126,12 @@ export class SnakeGame implements GameInstance {
           pest.col += dx > 0 ? 1 : -1;
         }
 
-        // Clamp
         pest.col = Math.max(0, Math.min(this.cols - 1, pest.col));
         pest.row = Math.max(0, Math.min(this.rows - 1, pest.row));
 
-        // Pest steals food!
         if (pest.col === this.food.col && pest.row === this.food.row) {
           this.ctx.audio.playExplosion();
-          globalParticles.emitBurst(
+          this.ctx.particles.emitBurst(
             (this.food.col + 0.5) * 29 + 10,
             (this.food.row + 0.5) * 29 + 16,
             12,
@@ -128,7 +139,7 @@ export class SnakeGame implements GameInstance {
             50,
             180
           );
-          globalParticles.emitText(
+          this.ctx.particles.emitText(
             "STOLEN!",
             (this.food.col + 0.5) * 29 + 10,
             this.food.row * 29 + 10,
@@ -140,13 +151,13 @@ export class SnakeGame implements GameInstance {
       }
     }
 
-    if (this.isAIMode) {
-      const aiMove = getNextSnakeAIMove(this.body[0], this.food, this.body, this.cols, this.rows);
-      if (aiMove) this.handleDirectionInput(aiMove);
-    }
-
     if (this.moveTimer >= this.moveInterval) {
-      this.moveTimer = 0;
+      this.moveTimer -= this.moveInterval;
+      if (this.isAIMode) {
+        this.inputQueue = [];
+        const aiMove = getNextSnakeAIMove(this.body[0], this.food, this.body, this.cols, this.rows);
+        if (aiMove) this.handleDirectionInput(aiMove);
+      }
       if (this.inputQueue.length > 0) {
         this.direction = this.inputQueue.shift()!;
       }
@@ -184,8 +195,10 @@ export class SnakeGame implements GameInstance {
     const pestIdx = this.pests.findIndex((p) => p.col === newHead.col && p.row === newHead.row);
     if (pestIdx !== -1) {
       this.score += 300;
+      this.pestsCrushed++;
+      this.pestRespawnCooldown = 5.0;
       this.ctx.audio.playPowerUp();
-      globalParticles.emitBurst(
+      this.ctx.particles.emitBurst(
         (newHead.col + 0.5) * 29 + 10,
         (newHead.row + 0.5) * 29 + 16,
         20,
@@ -193,7 +206,7 @@ export class SnakeGame implements GameInstance {
         80,
         260
       );
-      globalParticles.emitText("+300 PEST CRUSH", (newHead.col + 0.5) * 29 + 10, newHead.row * 29 + 10, "#F59E0B", 16);
+      this.ctx.particles.emitText("+300 PEST CRUSH", (newHead.col + 0.5) * 29 + 10, newHead.row * 29 + 10, "#F59E0B", 16);
       this.pests.splice(pestIdx, 1);
     }
 
@@ -203,12 +216,13 @@ export class SnakeGame implements GameInstance {
     if (newHead.col === this.food.col && newHead.row === this.food.row) {
       const inc = 100 * this.level;
       this.score += inc;
+      this.applesEaten++;
       this.ctx.audio.playCoin();
-      if (this.score % 500 === 0) {
+      if (this.applesEaten % 5 === 0) {
         this.level++;
         this.moveInterval = Math.max(0.06, 0.11 - (this.level - 1) * 0.008);
       }
-      globalParticles.emitBurst(
+      this.ctx.particles.emitBurst(
         (this.food.col + 0.5) * 29 + 10,
         (this.food.row + 0.5) * 29 + 16,
         18,
@@ -216,7 +230,7 @@ export class SnakeGame implements GameInstance {
         60,
         220
       );
-      globalParticles.emitText(
+      this.ctx.particles.emitText(
         `+${inc}`,
         (this.food.col + 0.5) * 29 + 10,
         this.food.row * 29 + 10,
@@ -231,6 +245,7 @@ export class SnakeGame implements GameInstance {
 
   private triggerGameOver(): void {
     this.gameOver = true;
+    this.ctx.session.endSession("lost");
     this.ctx.session.setStatus("game-over");
     this.ctx.audio.playGameOver();
   }
@@ -278,7 +293,20 @@ export class SnakeGame implements GameInstance {
     this.isPaused = false;
   }
 
-  public destroy(): void {}
+  public destroy(): void {
+    this.body = [];
+    this.pests = [];
+    this.inputQueue = [];
+    this.ctx?.particles?.clear();
+  }
+
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "LENGTH", value: this.body.length, accent: "green" },
+      { label: "PESTS", value: this.pestsCrushed, accent: "yellow" },
+      { label: "AI", value: this.isAIMode ? "ON" : "OFF", accent: "cyan" },
+    ];
+  }
 
   public getScore(): number {
     return this.score;
@@ -352,8 +380,8 @@ export class SnakeGame implements GameInstance {
       }
     });
 
-    // Render Global Particles & Score Popups
-    globalParticles.render(pr);
+    // Render Particle Explosions & Score Popups
+    this.ctx.particles.render(pr);
 
     // AI Autopilot Floating Indicator
     if (this.isAIMode) {

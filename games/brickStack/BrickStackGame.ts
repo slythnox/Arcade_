@@ -2,8 +2,7 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
+import type { GameAction, HudMetric } from "../../core/types/game";
 
 interface StackLayer {
   x: number;
@@ -69,10 +68,11 @@ export class BrickStackGame implements GameInstance {
     this.stack = [
       { x: 180, y: 610, width: 240, color: "#00F0FF", glow: "#E0F2FE" },
     ];
+    this.ctx.particles.clear();
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
 
     // Update falling sliced chunks
     for (let i = this.slicedChunks.length - 1; i >= 0; i--) {
@@ -111,9 +111,9 @@ export class BrickStackGame implements GameInstance {
     if (overlap <= 0) {
       // Total miss
       this.gameOver = true;
-      this.ctx.session.setStatus("game-over");
+      this.ctx.session.endSession("lost");
       this.ctx.audio?.playExplosion?.();
-      globalParticles.emitBurst(this.currentX + this.currentWidth / 2, this.currentY, 24, ["#FF3366", "#F59E0B"], 80, 260);
+      this.ctx.particles.emitBurst(this.currentX + this.currentWidth / 2, this.currentY, 24, ["#FF3366", "#F59E0B"], 80, 260);
       return;
     }
 
@@ -131,8 +131,8 @@ export class BrickStackGame implements GameInstance {
       const pts = 500 * this.combo;
       this.score += pts;
       this.ctx.audio?.playPowerUp?.();
-      globalParticles.emitBurst(finalX + finalWidth / 2, this.currentY, 18, [colObj.color, "#FFFFFF", "#ffd84d"], 70, 240);
-      globalParticles.emitText(`PERFECT ${this.combo}X! +${pts}`, finalX + finalWidth / 2, this.currentY - 10, "#ffd84d", 16);
+      this.ctx.particles.emitBurst(finalX + finalWidth / 2, this.currentY, 18, [colObj.color, "#FFFFFF", "#ffd84d"], 70, 240);
+      this.ctx.particles.emitText(`PERFECT ${this.combo}X! +${pts}`, finalX + finalWidth / 2, this.currentY - 10, "#ffd84d", 16);
     } else {
       this.combo = 0;
       this.score += 100 * this.level;
@@ -148,7 +148,7 @@ export class BrickStackGame implements GameInstance {
         color: colObj.color,
         vy: 40,
       });
-      globalParticles.emitBurst(sliceX + sliceWidth / 2, this.currentY, 8, [colObj.color, "#94A3B8"], 40, 160);
+      this.ctx.particles.emitBurst(sliceX + sliceWidth / 2, this.currentY, 8, [colObj.color, "#94A3B8"], 40, 160);
     }
 
     this.currentWidth = finalWidth;
@@ -163,11 +163,12 @@ export class BrickStackGame implements GameInstance {
     this.level++;
     this.currentSpeed = Math.min(680, 340 + this.level * 12);
 
-    // Scroll stack downward when reaching upper threshold
+    // Scroll stack downward when reaching upper threshold & cull offscreen bottom layers
     if (this.currentY < 180) {
       for (const s of this.stack) {
         s.y += this.blockHeight;
       }
+      this.stack = this.stack.filter((s) => s.y < 760);
     } else {
       this.currentY -= this.blockHeight;
     }
@@ -177,17 +178,33 @@ export class BrickStackGame implements GameInstance {
   }
 
   public handleInput(action: GameAction, isPressed: boolean): void {
-    if (action === "ACTION_PRIMARY" && isPressed) {
-      this.handleDrop();
+    if (!isPressed) return;
+    if (this.gameOver && (action === "ACTION_PRIMARY" || action === "CONFIRM" || action === "RESTART")) {
+      this.reset();
+      return;
     }
-    if (action === "RESTART" && isPressed) this.reset();
+    if (action === "ACTION_PRIMARY") {
+      this.handleDrop();
+    } else if (action === "RESTART") {
+      this.reset();
+    }
   }
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void {
+    this.stack = [];
+    this.slicedChunks = [];
+    this.ctx?.particles?.clear();
+  }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
+  public getTelemetry(): HudMetric[] {
+    return [
+      { label: "COMBO", value: `${this.combo}x`, accent: "yellow" },
+      { label: "WIDTH", value: `${Math.round(this.currentWidth)}px`, accent: "cyan" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -223,7 +240,7 @@ export class BrickStackGame implements GameInstance {
     }
 
     // Render Particles & Floating Text
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // Top HUD
     pr.drawRect(12, 12, w - 24, 28, "rgba(8, 14, 28, 0.8)", true);

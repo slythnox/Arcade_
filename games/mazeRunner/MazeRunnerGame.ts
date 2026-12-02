@@ -2,9 +2,8 @@ import type { GameInstance } from "../types";
 import type { GameContext } from "../../engine/GameContext";
 import type { Renderer } from "../../engine/rendering/Renderer";
 import type { PixelRenderer } from "../../engine/rendering/PixelRenderer";
-import type { GameAction } from "../../core/types/game";
+import type { GameAction, HudMetric } from "../../core/types/game";
 import type { GridCoord } from "../../core/types/geometry";
-import { globalParticles } from "../../engine/particles/ParticleSystem";
 
 interface MazeCell {
   visited: boolean;
@@ -107,6 +106,7 @@ export class MazeRunnerGame implements GameInstance {
     if (seed !== undefined) this.ctx.random.reset(seed);
     this.level = 1;
     this.score = 0;
+    this.ctx.particles.clear();
     this.startLevel(this.level);
   }
 
@@ -129,7 +129,7 @@ export class MazeRunnerGame implements GameInstance {
     this.spawnGems();
 
     const biome = BIOMES[(this.level - 1) % BIOMES.length];
-    globalParticles.emitText(`LEVEL ${this.level}: ${biome.name}`, 300, 320, biome.gemColor, 20);
+    this.ctx.particles.emitText(`LEVEL ${this.level}: ${biome.name}`, 300, 320, biome.gemColor, 20);
   }
 
   private generateMazeDFS(): void {
@@ -227,14 +227,22 @@ export class MazeRunnerGame implements GameInstance {
     this.breadcrumbs.add(`${this.playerPos.row},${this.playerPos.col}`);
     this.ctx.audio?.playMove?.();
 
+    const w = this.ctx.renderer?.getWidth?.() || 600;
+    const h = this.ctx.renderer?.getHeight?.() || 700;
+    const cs = Math.floor(Math.min((w - 32) / this.cols, (h - 90) / this.rows));
+    const ox = Math.floor((w - this.cols * cs) / 2);
+    const oy = Math.floor((h - this.rows * cs) / 2) + 18;
+    const cellX = ox + (this.playerPos.col + 0.5) * cs;
+    const cellY = oy + (this.playerPos.row + 0.5) * cs;
+
     for (const g of this.gems) {
       if (!g.collected && g.r === this.playerPos.row && g.c === this.playerPos.col) {
         g.collected = true;
         this.score += 250;
         this.ctx.audio?.playCoin?.();
         const biome = BIOMES[(this.level - 1) % BIOMES.length];
-        globalParticles.emitBurst(300, 350, 16, [biome.gemColor, "#FFFFFF", "#FFD700"], 50, 180);
-        globalParticles.emitText("+250 GEM", 300, 160, biome.gemColor, 18);
+        this.ctx.particles.emitBurst(cellX, cellY, 16, [biome.gemColor, "#FFFFFF", "#FFD700"], 50, 180);
+        this.ctx.particles.emitText("+250 GEM", cellX, cellY - 14, biome.gemColor, 16);
       }
     }
 
@@ -242,12 +250,11 @@ export class MazeRunnerGame implements GameInstance {
       this.isWon = true;
       const levelScore = Math.max(500, 2500 - this.moves * 8) * this.level;
       this.score += levelScore;
-      this.ctx.session.setStatus("ready");
       this.ctx.audio?.playVictory?.();
 
       const biome = BIOMES[(this.level - 1) % BIOMES.length];
-      globalParticles.emitBurst(300, 350, 45, [biome.portalColor, biome.gemColor, "#FFFFFF"], 80, 260);
-      globalParticles.emitText(`MAZE ${this.level} CLEARED! +${levelScore}`, 300, 130, biome.portalColor, 22);
+      this.ctx.particles.emitBurst(cellX, cellY, 45, [biome.portalColor, biome.gemColor, "#FFFFFF"], 80, 260);
+      this.ctx.particles.emitText(`MAZE ${this.level} CLEARED! +${levelScore}`, w / 2, 130, biome.portalColor, 20);
     }
   }
 
@@ -256,7 +263,7 @@ export class MazeRunnerGame implements GameInstance {
   }
 
   public update(dt: number): void {
-    globalParticles.update(dt);
+    this.ctx.particles.update(dt);
     this.animTime += dt;
 
     this.playerRenderPos.x += (this.playerPos.col - this.playerRenderPos.x) * Math.min(1, dt * 18);
@@ -267,7 +274,7 @@ export class MazeRunnerGame implements GameInstance {
     if (!isPressed || this.isPaused) return;
 
     if (this.isWon) {
-      if (action === "ACTION_PRIMARY" || action === "CONFIRM" || action === "MOVE_RIGHT" || action === "MOVE_DOWN") {
+      if (action === "ACTION_PRIMARY" || action === "CONFIRM") {
         this.nextLevel();
       } else if (action === "RESTART") {
         this.reset();
@@ -284,9 +291,21 @@ export class MazeRunnerGame implements GameInstance {
 
   public pause(): void { this.isPaused = true; }
   public resume(): void { this.isPaused = false; }
-  public destroy(): void {}
+  public destroy(): void {
+    this.maze = [];
+    this.gems = [];
+    this.breadcrumbs.clear();
+    this.ctx?.particles?.clear();
+  }
   public getScore(): number { return this.score; }
   public getLevel(): number { return this.level; }
+  public getTelemetry(): HudMetric[] {
+    const remaining = this.gems.filter((g) => !g.collected).length;
+    return [
+      { label: "MOVES", value: this.moves, accent: "cyan" },
+      { label: "GEMS", value: `${this.gems.length - remaining}/${this.gems.length}`, accent: "yellow" },
+    ];
+  }
 
   public render(renderer: Renderer): void {
     const pr = renderer as PixelRenderer;
@@ -418,7 +437,7 @@ export class MazeRunnerGame implements GameInstance {
     }
 
     // 7. Particle Bursts
-    globalParticles.render(pr);
+    this.ctx.particles.render(pr);
 
     // 8. Top Tactical HUD
     pr.drawRect(16, 10, w - 32, 40, "rgba(8, 14, 28, 0.94)", true);
